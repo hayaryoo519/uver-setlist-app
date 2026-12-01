@@ -9,6 +9,7 @@ const db = require('../../db');
 const xClient = require('../../services/xClient');
 const systemOne = require('../../services/typesafeSystemOne');
 const collector = require('../../services/collector');
+const xImageOcr = require('../../services/xImageOcr');
 const { XCollectorAbortError } = xClient;
 
 const SONGS = [
@@ -689,6 +690,236 @@ describe('collector', () => {
             db.query.mockResolvedValue({ rows: [] });
 
             await expect(collector.collect('q8', 1)).resolves.toBe(0);
+        });
+    });
+
+    describe('公式投稿の画像からの下書き作成', () => {
+        const OFFICIAL_ID = '150742452';
+        const IMAGE_URL = 'https://pbs.twimg.com/media/FixtureOsakaSetlist.jpg';
+        const OSAKA_LIVE = { id: 1, date: '2026-12-01', venue: '大阪城ホール', tour_name: 'FIXTURE TOUR', type: 'ONEMAN', timezone: 'Asia/Tokyo' };
+        // 公式画像のfixture（Vision応答のモック）。曲順を崩さず12曲
+        const IMAGE_SONGS = ['IMPACT', '曲A', 'CORE PRIDE', '曲B', '7th Trigger', '曲C', 'ODD FUTURE', '曲D', '儚くも永久のカナシ', '曲E', '曲F', '曲G'];
+
+        function officialImagePost(overrides = {}) {
+            return makePost({
+                post_id: '5001',
+                post_url: 'https://x.com/UVERworld_dR2/status/5001',
+                posted_at: '2026-12-01T13:30:00Z',
+                author: 'UVERworld_dR2',
+                author_id: OFFICIAL_ID,
+                text: '大阪公演ありがとうございました！本日のプレイリストはこちら',
+                image_urls: [IMAGE_URL],
+                ...overrides,
+            });
+        }
+
+        function mockDb({ alreadyDrafted = false, existingHashDraft = null } = {}) {
+            db.query.mockImplementation((sql) => {
+                if (sql.includes('FROM songs')) return Promise.resolve({ rows: SONGS });
+                if (sql.includes('FROM lives')) return Promise.resolve({ rows: [OSAKA_LIVE] });
+                if (sql.includes('ANY(COALESCE(source_post_ids')) {
+                    return Promise.resolve({ rows: alreadyDrafted ? [{ id: 77 }] : [] });
+                }
+                if (sql.includes('SELECT id, duplicate_count')) {
+                    return Promise.resolve({ rows: existingHashDraft ? [existingHashDraft] : [] });
+                }
+                if (sql.includes('INSERT INTO raw_setlists')) return Promise.resolve({ rows: [{ id: 20 }] });
+                return Promise.resolve({ rows: [] });
+            });
+        }
+
+        const insertCalls = () => db.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO raw_setlists'));
+        const collectorLogs = () => db.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO collector_logs'));
+
+        let extractSpy;
+        beforeEach(() => {
+            extractSpy = jest.spyOn(xImageOcr, 'extractSetlistFromImages')
+                .mockResolvedValue({ status: 'ok', is_setlist: true, songs: IMAGE_SONGS, imageUrls: [IMAGE_URL] });
+        });
+
+        it('本文に曲順がない公式投稿は画像から曲順を保ったpending下書きを作ること', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await expect(collector.collect('official-image', 1)).resolves.toBe(1);
+
+            expect(extractSpy).toHaveBeenCalledWith([IMAGE_URL], expect.stringContaining('大阪城ホール'));
+            const [sql, params] = insertCalls()[0];
+            expect(sql).toContain("'pending'");
+            expect(sql).toContain("'x'");
+            expect(sql).toContain('raw_image_url');
+            expect(params[0]).toBe(1);
+            expect(params[1]).toContain('大阪公演ありがとうございました');
+            expect(params[1]).toContain(IMAGE_SONGS.join('\n'));
+            expect(params[2]).toBe(IMAGE_URL);
+            const parsed = JSON.parse(params[3]);
+            expect(parsed.map((song) => song.title)).toEqual(IMAGE_SONGS);
+            expect(parsed.map((song) => song.position)).toEqual(IMAGE_SONGS.map((_, i) => i + 1));
+            expect(parsed.find((song) => song.title === 'CORE PRIDE').song_id).toBe(1);
+            expect(params).toEqual(expect.arrayContaining([['https://x.com/UVERworld_dR2/status/5001'], ['5001']]));
+            expect(params.at(-1)).toBe(true); // official_setlist
+        });
+
+        it('本文が空で画像だけの公式投稿も読み取ること', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost({ text: '' })]);
+            mockDb();
+
+            await expect(collector.collect('official-image-only', 1)).resolves.toBe(1);
+
+            expect(collector.identifySetlist).not.toHaveBeenCalled();
+            expect(insertCalls()[0][1][1]).toBe(`[画像から読み取り]\n${IMAGE_SONGS.join('\n')}`);
+        });
+
+        it('System Oneが本文を感想のみと判定しても公式画像は読み取ること', async () => {
+            process.env.TYPESAFE_API_KEY = 'test-key';
+            jest.spyOn(systemOne, 'askChoice').mockResolvedValue({ choice: 'impression_only', confidence: 0.95 });
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await expect(collector.collect('official-image-system-one', 1)).resolves.toBe(1);
+
+            expect(collector.identifySetlist).not.toHaveBeenCalled();
+            expect(extractSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('非公式投稿の画像は外部OCRへ送らないこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost({ author: 'UVERworld_dR2', author_id: '999' })]);
+            mockDb();
+
+            await expect(collector.collect('fan-image', 1)).resolves.toBe(0);
+
+            expect(extractSpy).not.toHaveBeenCalled();
+            expect(insertCalls()).toHaveLength(0);
+        });
+
+        it('本文から抽出できる公式投稿は従来どおり本文を使い画像を読まないこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost({ text: '本日のセトリ' })]);
+            collector.identifySetlist.mockResolvedValue({ is_setlist: true, songs: TWELVE_SONGS });
+            mockDb();
+
+            await expect(collector.collect('official-text', 1)).resolves.toBe(1);
+
+            expect(extractSpy).not.toHaveBeenCalled();
+            const params = insertCalls()[0][1];
+            expect(params[1]).toBe('本日のセトリ');
+            expect(params[2]).toBeNull();
+            expect(JSON.parse(params[3]).map((song) => song.title)).toEqual(TWELVE_SONGS);
+        });
+
+        it('画像のない公式投稿は画像読み取りを行わないこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost({ image_urls: [] })]);
+            mockDb();
+
+            await expect(collector.collect('official-no-image', 1)).resolves.toBe(0);
+
+            expect(extractSpy).not.toHaveBeenCalled();
+        });
+
+        it('許可していないホストの画像しかない場合は読み取らないこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost({ image_urls: ['https://example.com/media/a.jpg'] })]);
+            mockDb();
+
+            await expect(collector.collect('official-bad-host', 1)).resolves.toBe(0);
+
+            expect(extractSpy).not.toHaveBeenCalled();
+        });
+
+        it('同じ投稿・画像から作成済みなら再取得してもOCRせず二重下書きを作らないこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb({ alreadyDrafted: true });
+
+            await expect(collector.collect('official-image-again', 1)).resolves.toBe(0);
+
+            expect(extractSpy).not.toHaveBeenCalled();
+            expect(insertCalls()).toHaveLength(0);
+            const dedupCall = db.query.mock.calls.find(([sql]) => sql.includes('ANY(COALESCE(source_post_ids'));
+            expect(dedupCall[1]).toEqual(['5001', [IMAGE_URL]]);
+        });
+
+        it('画像の取得失敗は文字投稿の収集を止めず、URLを記録しないこと', async () => {
+            const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+            const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            extractSpy.mockResolvedValue({ status: 'fetch_failed', reason: 'mime' });
+            collector.getPosts = jest.fn().mockResolvedValue([
+                officialImagePost(),
+                makePost({ post_id: '5002', post_url: 'https://x.com/i/status/5002', posted_at: '2026-12-01T14:00:00Z', text: 'セトリ' }),
+            ]);
+            collector.identifySetlist.mockImplementation(async (text) => (
+                text === 'セトリ' ? { is_setlist: true, songs: TWELVE_SONGS } : { is_setlist: false, songs: [] }
+            ));
+            mockDb();
+
+            await expect(collector.collect('official-image-fail', 1)).resolves.toBe(1);
+
+            expect(insertCalls()).toHaveLength(1);
+            expect(insertCalls()[0][1]).toEqual(expect.arrayContaining([['5002']]));
+            const logs = collectorLogs();
+            const failure = logs.find(([, params]) => params[1] === 'X image OCR failed');
+            expect(JSON.parse(failure[1][2])).toEqual({ liveId: 1, status: 'fetch_failed', reason: 'mime' });
+            const finished = logs.find(([, params]) => params[1] === 'X collection finished');
+            expect(finished[1][0]).toBe('warn');
+            expect(JSON.parse(finished[1][2])).toMatchObject({ imageOcr: 1, imageErrors: 1, created: 1, errors: 0 });
+            const everything = JSON.stringify([logs, logSpy.mock.calls, warnSpy.mock.calls]);
+            expect(everything).not.toContain('FixtureOsakaSetlist');
+        });
+
+        it('OCR失敗は下書きを作らず、同じ監視周期の別クエリでは再試行しないこと', async () => {
+            extractSpy.mockResolvedValue({ status: 'ocr_failed' });
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await expect(collector.collect('official-ocr-fail-1', 1)).resolves.toBe(0);
+            await expect(collector.collect('official-ocr-fail-2', 1)).resolves.toBe(0);
+
+            expect(extractSpy).toHaveBeenCalledTimes(1);
+            expect(insertCalls()).toHaveLength(0);
+        });
+
+        it('OCR失敗後もレート制限の間隔が過ぎれば再試行すること', async () => {
+            const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+            extractSpy.mockResolvedValueOnce({ status: 'ocr_failed' });
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await collector.collect('official-ocr-retry', 1);
+            nowSpy.mockReturnValue(1_000_000 + 50 * 60 * 1000);
+            await expect(collector.collect('official-ocr-retry', 1)).resolves.toBe(1);
+
+            expect(extractSpy).toHaveBeenCalledTimes(2);
+        });
+
+        it('セトリでない画像は下書きにせず、短時間に読み直さないこと', async () => {
+            extractSpy.mockResolvedValue({ status: 'ok', is_setlist: false, songs: [], imageUrls: [IMAGE_URL] });
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await expect(collector.collect('official-poster-1', 1)).resolves.toBe(0);
+            await expect(collector.collect('official-poster-2', 1)).resolves.toBe(0);
+
+            expect(extractSpy).toHaveBeenCalledTimes(1);
+            expect(insertCalls()).toHaveLength(0);
+        });
+
+        it('画像から読み取った曲数が最低曲数に満たなければ下書きにしないこと', async () => {
+            extractSpy.mockResolvedValue({ status: 'ok', is_setlist: true, songs: ['CORE PRIDE', 'IMPACT'], imageUrls: [IMAGE_URL] });
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb();
+
+            await expect(collector.collect('official-short', 1)).resolves.toBe(0);
+
+            expect(insertCalls()).toHaveLength(0);
+        });
+
+        it('同じ曲順の既存下書きへは公式画像として集約し画像URLを補うこと', async () => {
+            collector.getPosts = jest.fn().mockResolvedValue([officialImagePost()]);
+            mockDb({ existingHashDraft: { id: 30, duplicate_count: 1, source_post_ids: ['4000'], official_setlist: false } });
+
+            await expect(collector.collect('official-image-group', 1)).resolves.toBe(0);
+
+            expect(insertCalls()).toHaveLength(0);
+            const updateCall = db.query.mock.calls.find(([sql]) => sql.includes('UPDATE raw_setlists') && sql.includes('duplicate_count = $1'));
+            expect(updateCall[0]).toContain('raw_image_url = COALESCE(raw_image_url, $7)');
+            expect(updateCall[1]).toEqual([2, expect.any(Number), true, 'https://x.com/UVERworld_dR2/status/5001', '5001', 30, IMAGE_URL]);
         });
     });
 });

@@ -2,6 +2,7 @@ const db = require('../db');
 const { normalizeForHash: normalizeText, generateHash } = require('../utils/setlistHash');
 const xClient = require('./xClient');
 const systemOne = require('./typesafeSystemOne');
+const xImageOcr = require('./xImageOcr');
 
 const { XCollectorAbortError } = xClient;
 
@@ -16,6 +17,15 @@ const lastRunCache = new Map();
 // 監視間隔より明確に短くしておくこと。
 const RATE_LIMIT_MS = 45 * 60 * 1000;
 const SYSTEM_ONE_SKIP_CONFIDENCE = Number(process.env.SYSTEM_ONE_SETLIST_SKIP_CONFIDENCE || 0.86);
+
+// 公式投稿の画像読み取りを同じ投稿で繰り返さないための記録（キーは投稿ID）。
+// 下書き化できた投稿は DB の source_post_ids / raw_image_url で重複を防ぐ。
+// ここでは「読み取ったがセトリではなかった」「取得・読み取りに失敗した」投稿の再試行間隔を抑える。
+const imageAttemptCache = new Map();
+// 取得/読み取り失敗は一時的な可能性があるため、次の監視周期（クエリのレート制限と同じ間隔）で再試行する
+const IMAGE_RETRY_AFTER_FAILURE_MS = RATE_LIMIT_MS;
+// 読み取れたがセトリではなかった画像は1日再読み取りしない（Vision API のコスト対策）
+const IMAGE_RETRY_AFTER_RESULT_MS = 24 * 60 * 60 * 1000;
 
 // 曲マスタのキャッシュ（Confidence 計算のたびに全件取得しないため）
 const SONG_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -412,6 +422,98 @@ function calculateConfidence(parsedSongs, duplicateCount = 1, rawText = '', live
 }
 
 /**
+ * 投稿本文からセットリストを抽出する（従来の文字投稿の経路）
+ *
+ * @returns {Promise<{songs: string[], rawText: string, noiseText: string, imageUrl: null}|null>}
+ */
+async function extractFromPostText(post, inputLive) {
+    if (!post.text || !post.text.trim()) return null;
+
+    const preclassification = await module.exports.preclassifySetlistPost(post.text, inputLive);
+    if (preclassification.shouldSkip) {
+        console.log(
+            `[Collector] System One skipped post: category=${preclassification.category}, confidence=${preclassification.confidence}`
+        );
+        return null;
+    }
+
+    const result = await module.exports.identifySetlist(post.text, inputLive);
+    console.log(`[Collector] GPT Result: is_setlist=${result.is_setlist}, songs=${result.songs?.length}`);
+
+    if (!result.is_setlist) {
+        console.log(`[Collector] Skipping (not a setlist)`);
+        return null;
+    }
+    return { songs: result.songs, rawText: post.text, noiseText: post.text, imageUrl: null };
+}
+
+/**
+ * 公式投稿の画像を読み取れる状態か（公式アカウントかつ許可した画像CDNの写真がある）
+ * 非公式投稿の画像は外部の Vision API へ送らない。
+ */
+function canReadPostImages(post) {
+    return isOfficialSource(post) && xImageOcr.selectImageUrls(post.image_urls).length > 0;
+}
+
+/**
+ * 公式投稿の添付画像からセットリストを抽出する
+ *
+ * 失敗しても例外にせず null を返し、同じ回の他の投稿の収集を続ける。
+ * URL・画像・読み取り結果はログへ出さず、失敗理由は固定コードだけを残す。
+ *
+ * @returns {Promise<{songs: string[], rawText: string, noiseText: string, imageUrl: string}|null>}
+ */
+async function extractFromPostImages(post, live, stats) {
+    if (!isOfficialSource(post)) return null;
+    const imageUrls = xImageOcr.selectImageUrls(post.image_urls);
+    if (imageUrls.length === 0) return null;
+
+    const attempt = imageAttemptCache.get(post.post_id);
+    if (attempt && Date.now() < attempt.retryAt) {
+        console.log('[Collector] Skipping image OCR (recently attempted)');
+        return null;
+    }
+
+    // 同じ投稿・同じ画像から作った下書きがあれば Vision を呼ばない（二重下書き・再課金の防止）
+    const existing = await db.query(
+        `SELECT id FROM raw_setlists
+         WHERE $1 = ANY(COALESCE(source_post_ids, ARRAY[]::TEXT[]))
+            OR raw_image_url = ANY($2::TEXT[])
+         LIMIT 1`,
+        [post.post_id, imageUrls]
+    );
+    if (existing.rows.length > 0) {
+        console.log(`[Collector] Skipping image OCR (already drafted as #${existing.rows[0].id})`);
+        return null;
+    }
+
+    stats.imageOcr++;
+    const result = await xImageOcr.extractSetlistFromImages(imageUrls, buildLiveContext(live));
+
+    if (result.status !== 'ok') {
+        stats.imageErrors++;
+        imageAttemptCache.set(post.post_id, { retryAt: Date.now() + IMAGE_RETRY_AFTER_FAILURE_MS });
+        console.warn(`[Collector] Image OCR failed: ${result.status}`);
+        await logToDb('warn', 'X image OCR failed', {
+            liveId: Number.isInteger(live?.id) ? live.id : null,
+            status: result.status,
+            reason: result.reason ?? null,
+        });
+        return null;
+    }
+
+    console.log(`[Collector] Image OCR Result: is_setlist=${result.is_setlist}, songs=${result.songs.length}`);
+    if (!result.is_setlist || result.songs.length === 0) {
+        imageAttemptCache.set(post.post_id, { retryAt: Date.now() + IMAGE_RETRY_AFTER_RESULT_MS });
+        return null;
+    }
+
+    const songsText = result.songs.join('\n');
+    const rawText = [post.text?.trim(), `[画像から読み取り]\n${songsText}`].filter(Boolean).join('\n\n');
+    return { songs: result.songs, rawText, noiseText: songsText, imageUrl: result.imageUrls[0] };
+}
+
+/**
  * 収集器のメイン処理
  *
  * @throws {XCollectorAbortError} レート制限・認証エラー時（呼び出し側は残りのクエリを中止する）
@@ -432,7 +534,11 @@ async function collect(query, inputLiveId = null) {
     }
     lastRunCache.set(cacheKey, now);
 
-    const stats = { liveId: Number.isInteger(inputLiveId) ? inputLiveId : null, fetched: 0, candidates: 0, lowMatch: 0, created: 0, grouped: 0, errors: 0 };
+    const stats = {
+        liveId: Number.isInteger(inputLiveId) ? inputLiveId : null,
+        fetched: 0, candidates: 0, lowMatch: 0, created: 0, grouped: 0, errors: 0,
+        imageOcr: 0, imageErrors: 0,
+    };
 
     let posts;
     try {
@@ -470,38 +576,46 @@ async function collect(query, inputLiveId = null) {
                 console.log(`[Collector] Skipping post before target live: ${postTimestamp}`);
                 continue;
             }
-            const preclassification = await module.exports.preclassifySetlistPost(post.text, inputLive);
-            if (preclassification.shouldSkip) {
-                console.log(
-                    `[Collector] System One skipped post: category=${preclassification.category}, confidence=${preclassification.confidence}`
-                );
-                continue;
+            // 公演の特定は本文・画像どちらの経路でも使うため、必要になった時点で1回だけ行う
+            let resolvedLive = null;
+            const resolveLive = async () => {
+                if (!resolvedLive) {
+                    const liveId = inputLiveId || await estimateLiveId(post.text, post.posted_at || new Date());
+                    console.log(`[Collector] Estimated Live ID: ${liveId}`);
+                    const live = inputLive || await getLive(liveId);
+                    const liveType = live?.type ?? null;
+                    resolvedLive = { liveId, live, liveType, minSongs: minSongsForType(liveType) };
+                }
+                return resolvedLive;
+            };
+            const hasEnoughSongs = async (songs) => {
+                const { liveType, minSongs } = await resolveLive();
+                if (songs.length >= minSongs) return true;
+                console.log(`[Collector] Skipping (${songs.length} songs < ${minSongs} for type=${liveType ?? 'unknown'})`);
+                return false;
+            };
+
+            let extraction = await extractFromPostText(post, inputLive);
+            if (extraction && !(await hasEnoughSongs(extraction.songs))) {
+                extraction = null;
             }
 
-            const result = await module.exports.identifySetlist(post.text, inputLive);
-            console.log(`[Collector] GPT Result: is_setlist=${result.is_setlist}, songs=${result.songs?.length}`);
-
-            if (!result.is_setlist) {
-                console.log(`[Collector] Skipping (not a setlist)`);
-                continue;
+            // 本文に曲順がない公式投稿（御礼・プレイリスト案内のみ等）は、添付画像のセトリを読み取る
+            if (!extraction && canReadPostImages(post)) {
+                const { live } = await resolveLive();
+                extraction = await module.exports.extractFromPostImages(post, live, stats);
+                if (extraction && !(await hasEnoughSongs(extraction.songs))) {
+                    extraction = null;
+                }
             }
+            if (!extraction) continue;
 
-            // ライブIDの自動紐付け (指定がない場合)
-            // 最低曲数の判定に公演種別が要るため、曲数チェックより先に確定させる
-            const liveId = inputLiveId || await estimateLiveId(post.text, post.posted_at || new Date());
-            console.log(`[Collector] Estimated Live ID: ${liveId}`);
-
-            const liveType = (inputLive || await getLive(liveId))?.type ?? null;
-            const minSongs = minSongsForType(liveType);
-            if (result.songs.length < minSongs) {
-                console.log(`[Collector] Skipping (${result.songs.length} songs < ${minSongs} for type=${liveType ?? 'unknown'})`);
-                continue;
-            }
+            const { liveId, liveType } = await resolveLive();
 
             // 曲マスタ一致率での足切り。
             // 同じフェスに出演した他アーティストのセトリが同一クエリで引っかかるため、
             // UVERworld の曲が一定割合含まれないものは対象外とする。
-            const parsedSongs = await buildParsedSongs(result.songs);
+            const parsedSongs = await buildParsedSongs(extraction.songs);
             const matchRate = parsedSongs.filter((s) => s.song_id).length / parsedSongs.length;
             if (matchRate < MIN_SONG_MATCH_RATE) {
                 stats.lowMatch++;
@@ -510,7 +624,7 @@ async function collect(query, inputLiveId = null) {
             }
             stats.candidates++;
 
-            const songsText = result.songs.join('\n');
+            const songsText = extraction.songs.join('\n');
             const hash = generateHash(songsText);
 
             // 重複チェック & グルーピング
@@ -527,7 +641,7 @@ async function collect(query, inputLiveId = null) {
                 if (knownPostIds.includes(post.post_id)) {
                     if (!draft.official_setlist && isOfficialSource(post)) {
                         const officialConfidence = calculateConfidence(
-                            parsedSongs, draft.duplicate_count || 1, post.text, liveType, true
+                            parsedSongs, draft.duplicate_count || 1, extraction.noiseText, liveType, true
                         );
                         await db.query(
                             `UPDATE raw_setlists
@@ -543,7 +657,7 @@ async function collect(query, inputLiveId = null) {
 
                 const newCount = (draft.duplicate_count || 1) + 1;
                 const officialSetlist = Boolean(draft.official_setlist || isOfficialSource(post));
-                const newConfidence = calculateConfidence(parsedSongs, newCount, post.text, liveType, officialSetlist);
+                const newConfidence = calculateConfidence(parsedSongs, newCount, extraction.noiseText, liveType, officialSetlist);
 
                 await db.query(
                     `UPDATE raw_setlists
@@ -552,9 +666,10 @@ async function collect(query, inputLiveId = null) {
                          official_setlist = $3,
                          source_urls = array_append(COALESCE(source_urls, ARRAY[]::TEXT[]), $4),
                          source_post_ids = array_append(COALESCE(source_post_ids, ARRAY[]::TEXT[]), $5),
+                         raw_image_url = COALESCE(raw_image_url, $7),
                          updated_at = NOW()
                      WHERE id = $6`,
-                    [newCount, newConfidence, officialSetlist, post.post_url, post.post_id, draft.id]
+                    [newCount, newConfidence, officialSetlist, post.post_url, post.post_id, draft.id, extraction.imageUrl]
                 );
                 stats.grouped++;
                 console.log(`[Grouping] Updated Draft #${draft.id} (Count: ${newCount})`);
@@ -563,16 +678,17 @@ async function collect(query, inputLiveId = null) {
 
             // 新規作成
             const officialSetlist = isOfficialSource(post);
-            const confidence = calculateConfidence(parsedSongs, 1, post.text, liveType, officialSetlist);
+            const confidence = calculateConfidence(parsedSongs, 1, extraction.noiseText, liveType, officialSetlist);
 
             console.log(`[Collector] Creating new draft with live_id=${liveId}`);
             const insertResult = await db.query(
-                `INSERT INTO raw_setlists (live_id, source, raw_text, parsed_json, status, source_url, source_urls, source_post_ids, raw_text_hash, confidence, duplicate_count, official_setlist)
-                 VALUES ($1, 'x', $2, $3, 'pending', $4, $5, $6, $7, $8, 1, $9)
+                `INSERT INTO raw_setlists (live_id, source, raw_text, raw_image_url, parsed_json, status, source_url, source_urls, source_post_ids, raw_text_hash, confidence, duplicate_count, official_setlist)
+                 VALUES ($1, 'x', $2, $3, $4, 'pending', $5, $6, $7, $8, $9, 1, $10)
                  RETURNING *`,
                 [
                     liveId,
-                    post.text,
+                    extraction.rawText,
+                    extraction.imageUrl,
                     JSON.stringify(parsedSongs),
                     post.post_url,
                     [post.post_url],
@@ -595,7 +711,7 @@ async function collect(query, inputLiveId = null) {
     }
 
     // 仕様 §11: 実行ごとに取得件数・候補数・作成数を残す
-    await logToDb(stats.errors > 0 ? 'warn' : 'info', 'X collection finished', stats);
+    await logToDb(stats.errors > 0 || stats.imageErrors > 0 ? 'warn' : 'info', 'X collection finished', stats);
     return stats.created;
 }
 
@@ -605,6 +721,7 @@ async function collect(query, inputLiveId = null) {
 function _resetCaches() {
     lastRunCache.clear();
     liveCache.clear();
+    imageAttemptCache.clear();
     songCache = null;
     songCacheAt = 0;
 }
@@ -613,6 +730,8 @@ module.exports = {
     collect,
     identifySetlist,
     preclassifySetlistPost,
+    extractFromPostImages,
+    canReadPostImages,
     getPosts,
     calculateConfidence,
     buildParsedSongs,
