@@ -58,12 +58,33 @@ function decodeEntities(text) {
 }
 
 /**
+ * 添付画像（写真）のURLを投稿内の順序で取り出す
+ *
+ * twitter-cli 0.8.5 は media: [{ type: 'photo', url }] 形式。
+ * X API 由来の extended_entities.media[].media_url_https も見る。
+ * 動画・GIF のサムネイルはセトリ画像ではないため対象外。
+ * 取得先ホストの検証は services/xImageOcr.js で行う。
+ */
+function extractImageUrls(tweet) {
+    const candidates = [
+        ...(Array.isArray(tweet.media) ? tweet.media : []),
+        ...(Array.isArray(tweet.extended_entities?.media) ? tweet.extended_entities.media : []),
+    ];
+    const urls = candidates
+        .filter((media) => media && media.type === 'photo')
+        .map((media) => media.url ?? media.media_url_https ?? null)
+        .filter((url) => typeof url === 'string' && url.trim())
+        .map((url) => url.trim());
+    return [...new Set(urls)];
+}
+
+/**
  * twitter-cli 固有形式 → collector 共通形式 (CollectedPost)
  *
  * twitter-cli 0.8.5 の実際のフィールド名は camelCase（createdAtISO / screenName /
  * isRetweet）。他バックエンドや将来の変更に備えて snake_case も見る。
  *
- * @returns {{post_id: string, post_url: string, posted_at: string|null, author: string|null, author_id: string|null, text: string, is_retweet: boolean, raw: object}}
+ * @returns {{post_id: string, post_url: string, posted_at: string|null, author: string|null, author_id: string|null, text: string, image_urls: string[], is_retweet: boolean, raw: object}}
  */
 function normalizeTwitterPost(tweet) {
     const postId = tweet.id ?? tweet.id_str ?? tweet.rest_id ?? null;
@@ -95,6 +116,7 @@ function normalizeTwitterPost(tweet) {
         author,
         author_id: authorId != null ? String(authorId) : null,
         text: decodeEntities(tweet.text ?? tweet.full_text ?? tweet.content ?? ''),
+        image_urls: extractImageUrls(tweet),
         is_retweet: Boolean(tweet.isRetweet ?? tweet.is_retweet ?? tweet.retweeted ?? false),
         raw: tweet,
     };
@@ -170,13 +192,15 @@ async function getPosts(query, limit = DEFAULT_LIMIT) {
 
     return extractTweets(parsed)
         .map(normalizeTwitterPost)
-        .filter((post) => post.post_id && post.text.trim());
+        // 公式投稿は本文が空で画像だけにセトリが載ることがあるため、画像付きは本文なしでも残す
+        .filter((post) => post.post_id && (post.text.trim() || post.image_urls.length > 0));
 }
 
 module.exports = {
     getPosts,
     isConfigured,
     normalizeTwitterPost,
+    extractImageUrls,
     extractTweets,
     XCollectorAbortError,
 };
