@@ -229,4 +229,44 @@ describe('xClient', () => {
             expect(posts[0].posted_at).toBe('2026-08-11T12:45:57+00:00');
         });
     });
+
+    describe('添付画像URL', () => {
+        it('twitter-cli の media から写真URLだけを投稿内の順序で取り出すこと', () => {
+            const post = normalizeTwitterPost({
+                id: '1',
+                text: '御礼',
+                media: [
+                    { type: 'photo', url: 'https://pbs.twimg.com/media/A.jpg', width: 1200, height: 1600 },
+                    { type: 'video', url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/a.mp4' },
+                    { type: 'photo', url: 'https://pbs.twimg.com/media/B.jpg' },
+                    { type: 'photo', url: 'https://pbs.twimg.com/media/A.jpg' },
+                ],
+            });
+
+            expect(post.image_urls).toEqual(['https://pbs.twimg.com/media/A.jpg', 'https://pbs.twimg.com/media/B.jpg']);
+        });
+
+        it('X API 形式の extended_entities も扱い、画像なしは空配列にすること', () => {
+            expect(normalizeTwitterPost({
+                id: '1',
+                text: 'a',
+                extended_entities: { media: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/C.png' }] },
+            }).image_urls).toEqual(['https://pbs.twimg.com/media/C.png']);
+            expect(normalizeTwitterPost({ id: '1', text: 'a' }).image_urls).toEqual([]);
+        });
+
+        it('本文が空でも画像付きの投稿は残し、本文も画像もない投稿は除外すること', async () => {
+            mockExec(JSON.stringify({
+                ok: true,
+                data: [
+                    { id: '1', text: '', author: { screenName: 'UVERworld_dR2' }, media: [{ type: 'photo', url: 'https://pbs.twimg.com/media/A.jpg' }] },
+                    { id: '2', text: '  ', author: { screenName: 'fan' } },
+                ],
+            }));
+
+            const posts = await xClient.getPosts('q');
+
+            expect(posts.map((post) => post.post_id)).toEqual(['1']);
+        });
+    });
 });

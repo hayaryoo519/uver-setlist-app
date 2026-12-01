@@ -9,11 +9,12 @@ async function cleanupOldImages() {
     console.log('[Cleanup] Starting image cleanup...');
 
     try {
-        // 30日より古いドラフトで、画像 URL が存在するものを取得
+        // 30日より古いドラフトで、アップロード画像のパスを持つものを取得
+        // X 収集の下書きは外部画像のURL（https://pbs.twimg.com/...）を保持するため、ファイル削除の対象にしない
         const result = await db.query(
-            `SELECT id, raw_image_url FROM raw_setlists 
-             WHERE created_at < NOW() - INTERVAL '30 days' 
-             AND raw_image_url IS NOT NULL`
+            `SELECT id, raw_image_url FROM raw_setlists
+             WHERE created_at < NOW() - INTERVAL '30 days'
+             AND raw_image_url LIKE '/uploads/%'`
         );
 
         console.log(`[Cleanup] Found ${result.rows.length} images to clean up.`);

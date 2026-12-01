@@ -7,6 +7,7 @@ const fs = require('fs');
 const { notifyDraftAdded } = require('../utils/lineNotification');
 // 重複検知ハッシュは services/collector.js と共通の実装を使う
 const { generateHash } = require('../utils/setlistHash');
+const { readSetlistText } = require('../utils/setlistVision');
 
 // アップロード先ディレクトリの設定と自動作成
 const uploadDir = path.join(__dirname, '../uploads');
@@ -150,50 +151,9 @@ router.post('/upload', authorize, adminCheck, upload.single('image'), async (req
         // 画像をbase64に変換 (OpenAI API送信用)
         const imageBase64 = fs.readFileSync(imagePath, { encoding: 'base64' });
 
-        // OpenAI API呼び出し (Vision)
-        const OpenAI = (await import('openai')).default;
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
+        // OpenAI API呼び出し (Vision)。抽出ルールはX画像収集と共通
         console.log('[OCR] OCR request sent');
-
-        const visionPrompt = `この画像はライブのセットリストです。
-
-必ず上から順番に曲名を抽出してください。
-複数列の場合も、左上から右下へ順番に並べ替えてください。
-
-以下は除外してください：
-・エンドロール曲
-・BGM
-・スタッフ情報
-・注意書き
-・時刻
-・番号（M1, 01など）
-
-出力ルール：
-・曲名のみを1行ずつ出力
-・番号は不要
-・説明文は不要`;
-
-        const response = await openai.chat.completions.create({
-            model: "gpt-4o-mini",
-            messages: [
-                {
-                    role: "user",
-                    content: [
-                        { type: "text", text: visionPrompt },
-                        {
-                            type: "image_url",
-                            image_url: {
-                                url: `data:${req.file.mimetype};base64,${imageBase64}`,
-                            },
-                        },
-                    ],
-                },
-            ],
-            max_tokens: 1500,
-        });
-
-        const rawText = response.choices[0].message.content;
+        const rawText = await readSetlistText({ mimeType: req.file.mimetype, base64: imageBase64 });
 
         // 前処理
         const cleanedLines = cleanRawText(rawText);
