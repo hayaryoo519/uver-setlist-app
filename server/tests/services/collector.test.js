@@ -121,6 +121,12 @@ describe('collector', () => {
             expect(collector.matchSong('7TH TRIGGER', songs).id).toBe(3);
         });
 
+        it('改名後に残った旧キーは fuzzy 照合へ迂回せず要確認にすること', () => {
+            const stale = [{ id: 8, title: 'Renamed Fixture', normalizedTitle: 'old fixture', fuzzyKey: 'OLDFIXTURE' }];
+            expect(collector.matchSong('Old Fixture', stale)).toBeNull();
+            expect(collector.matchSong('Renamed Fixture', stale).id).toBe(8);
+        });
+
         it('空白・記号の揺れをファジー一致で吸収すること', () => {
             expect(collector.matchSong('COREPRIDE', songs).id).toBe(1);
         });
