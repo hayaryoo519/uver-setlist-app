@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
-const { resolveSong, lockSongRegistration } = require('../utils/songIdentity');
+const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const multer = require('multer');
 const csv = require('csv-parser');
@@ -30,7 +30,8 @@ router.post('/csv', authorize, adminCheck, upload.single('file'), async (req, re
                     await processCSVData(results, res);
                 } catch (err) {
                     console.error('CSV Processing Error: details suppressed');
-                    res.status(err.songIdentityStatus || 500).json({ message: 'Error processing CSV', error: err.songIdentityStatus ? 'Song identity requires administrator review' : 'Internal Server Error' });
+                    const status = identityStatus(err);
+                    res.status(status).json({ message: 'Error processing CSV', error: status === 409 ? 'Song identity requires administrator review' : 'Internal Server Error' });
                 }
             })
             .on('error', (err) => {

@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
-const { resolveSong, lockSongRegistration } = require('../utils/songIdentity');
+const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { authorize, adminCheck, getOptionalUserId } = require('../middleware/authorization');
 const { normalizeVenueName } = require('../utils/songTranslations');
 const { notifyNewLive } = require('../utils/pushNotification');
@@ -401,7 +401,7 @@ router.post('/:id/import-setlist', authorize, adminCheck, async (req, res) => {
     } catch (err) {
         if (client) await client.query("ROLLBACK");
         console.error('[lives] Setlist import failed');
-        res.status(err.songIdentityStatus || 500).json({ message: "Failed to import setlist" });
+        res.status(identityStatus(err)).json({ message: "Failed to import setlist" });
     } finally {
         if (client) client.release();
     }

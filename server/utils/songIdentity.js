@@ -22,6 +22,17 @@ function identityError(message = 'Song identity requires administrator review', 
     return Object.assign(new Error(message), { songIdentityStatus: status });
 }
 
+function identityStatus(err) {
+    return err.songIdentityStatus || (err.code === '23505' && err.constraint === 'idx_songs_normalized_title' ? 409 : 500);
+}
+
+async function assertNormalizedTitleAvailable(client, title, excludeId = null) {
+    const normalizedTitle = title.toLowerCase().replace(/\s+/g, ' ').trim();
+    const result = await client.query('SELECT id FROM songs WHERE normalized_title = $1 AND id IS DISTINCT FROM $2 LIMIT 1', [normalizedTitle, excludeId]);
+    if (result.rows.length) throw identityError();
+    return normalizedTitle;
+}
+
 async function lockSongRegistration(client) {
     // All creation/edit/restore paths share a transaction-level lock. A second
     // statement after the lock sees the committed predecessor at READ COMMITTED.
@@ -58,9 +69,9 @@ async function resolveSong(client, rawTitle, translate = false) {
     const exact = await findSong(client, raw, null, raw === title);
     const existing = exact || (raw !== title ? await findSong(client, title) : null);
     if (existing) return { song: existing, created: false };
-    const normalizedTitle = title.toLowerCase().replace(/\s+/g, ' ').trim();
+    const normalizedTitle = await assertNormalizedTitleAvailable(client, title);
     const result = await client.query('INSERT INTO songs (title, normalized_title) VALUES ($1, $2) RETURNING *', [title, normalizedTitle]);
     return { song: result.rows[0], created: true };
 }
 
-module.exports = { songIdentity, registrationTitle, identityError, lockSongRegistration, findSong, resolveSong };
+module.exports = { songIdentity, registrationTitle, identityError, identityStatus, lockSongRegistration, findSong, assertNormalizedTitleAvailable, resolveSong };

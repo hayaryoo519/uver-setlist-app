@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const db = require('../db');
 const { authorize, adminCheck, getCurrentUser } = require('../middleware/authorization');
-const { registrationTitle, lockSongRegistration, findSong, identityError } = require('../utils/songIdentity');
+const { registrationTitle, lockSongRegistration, findSong, identityError, identityStatus, assertNormalizedTitleAvailable } = require('../utils/songIdentity');
 
 // GET All Songs (for search/autocomplete)
 // ?include_deleted=true は管理者トークンが必要
@@ -382,9 +382,10 @@ router.post('/', authorize, adminCheck, async (req, res) => {
             return res.json(updated.rows[0]);
         }
 
+        const normalizedTitle = await assertNormalizedTitleAvailable(client, title);
         const newSong = await client.query(
             "INSERT INTO songs (title, album, release_year, mv_url, author, spotify_track_id, yt_video_id, normalized_title) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-            [title, album, release_year, mv_url, author, spotify_track_id, yt_video_id, title.toLowerCase().replace(/\s+/g, ' ').trim()]
+            [title, album, release_year, mv_url, author, spotify_track_id, yt_video_id, normalizedTitle]
         );
 
         await client.query('COMMIT');
@@ -392,7 +393,8 @@ router.post('/', authorize, adminCheck, async (req, res) => {
     } catch (err) {
         if (client) await client.query('ROLLBACK');
         console.error('Song creation error: details suppressed');
-        res.status(err.songIdentityStatus || 500).json({ message: err.songIdentityStatus ? 'Song identity requires administrator review' : 'Server Error' });
+        const status = identityStatus(err);
+        res.status(status).json({ message: status === 409 ? 'Song identity requires administrator review' : 'Server Error' });
     } finally {
         if (client) client.release();
     }
@@ -411,9 +413,12 @@ router.put('/:id', authorize, adminCheck, async (req, res) => {
         await lockSongRegistration(client);
         const current = await client.query('SELECT title FROM songs WHERE id = $1', [id]);
         if (current.rows[0]?.title !== validTitle && await findSong(client, validTitle, id)) throw identityError();
+        const normalizedTitle = current.rows[0]?.title !== validTitle
+            ? await assertNormalizedTitleAvailable(client, validTitle, id)
+            : null;
         const updateSong = await client.query(
             "UPDATE songs SET title = $1::varchar, album = $2, release_year = $3, mv_url = $4, author = $5, spotify_track_id = $6, yt_video_id = $7, normalized_title = CASE WHEN title = $1::varchar THEN normalized_title ELSE $9 END WHERE id = $8 RETURNING *",
-            [validTitle, album, release_year, mv_url, author, spotify_track_id, yt_video_id, id, validTitle.toLowerCase().replace(/\s+/g, ' ').trim()]
+            [validTitle, album, release_year, mv_url, author, spotify_track_id, yt_video_id, id, normalizedTitle]
         );
         await client.query('COMMIT');
 
@@ -425,7 +430,7 @@ router.put('/:id', authorize, adminCheck, async (req, res) => {
     } catch (err) {
         if (client) await client.query('ROLLBACK');
         console.error('Song update error: details suppressed');
-        res.status(err.songIdentityStatus || 500).json({ message: 'Song update failed' });
+        res.status(identityStatus(err)).json({ message: 'Song update failed' });
     } finally {
         if (client) client.release();
     }

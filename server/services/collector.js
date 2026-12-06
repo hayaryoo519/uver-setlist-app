@@ -69,7 +69,12 @@ function matchSong(title, songs) {
 
     const normalizedKey = raw.toLowerCase().replace(/\s+/g, ' ').trim();
     const normalized = songs.find((s) => s.normalizedTitle && s.normalizedTitle === normalizedKey);
-    if (normalized) return normalized;
+    if (normalized) {
+        // A legacy key can survive a rename. Never attach its old title to the
+        // renamed song, including through the fuzzy fallback below.
+        const currentKey = normalized.title.toLowerCase().replace(/\s+/g, ' ').trim();
+        return currentKey === normalizedKey ? normalized : null;
+    }
 
     const fuzzyKey = normalizeText(raw);
     if (!fuzzyKey) return null;

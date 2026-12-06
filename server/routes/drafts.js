@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
-const { resolveSong, lockSongRegistration } = require('../utils/songIdentity');
+const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const multer = require('multer');
 const path = require('path');
@@ -587,7 +587,8 @@ router.post('/:id/commit', authorize, adminCheck, async (req, res) => {
     } catch (err) {
         await client.query('ROLLBACK');
         console.error('Commit エラー: 詳細は非表示');
-        res.status(err.songIdentityStatus || 500).json({ message: '確定処理に失敗しました', error: err.songIdentityStatus ? 'Song identity requires administrator review' : 'Internal Server Error' });
+        const status = identityStatus(err);
+        res.status(status).json({ message: '確定処理に失敗しました', error: status === 409 ? 'Song identity requires administrator review' : 'Internal Server Error' });
     } finally {
         client.release();
     }

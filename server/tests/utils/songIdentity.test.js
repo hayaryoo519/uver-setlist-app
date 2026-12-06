@@ -58,4 +58,14 @@ describe('conservative song registration identity', () => {
         expect((await resolveSong(client, title)).song.title).toBe(title);
         expect(client.query).toHaveBeenLastCalledWith(expect.stringContaining('INSERT INTO songs'), [title, title.toLowerCase()]);
     });
+    test('a legacy normalized key on a renamed row requires review before insert', async () => {
+        const client = clientFor([{ id: 1, title: 'Renamed Fixture', normalized_title: 'old fixture' }]);
+        client.query.mockImplementation(async (sql, args) => {
+            if (sql.startsWith('SELECT *')) return { rows: [{ id: 1, title: 'Renamed Fixture' }] };
+            if (sql.startsWith('SELECT id FROM songs')) return { rows: args[0] === 'old fixture' ? [{ id: 1 }] : [] };
+            return { rows: [] };
+        });
+        await expect(resolveSong(client, 'Old Fixture')).rejects.toMatchObject({ songIdentityStatus: 409 });
+        expect(client.query.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
+    });
 });

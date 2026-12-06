@@ -128,6 +128,42 @@ async function main() {
         assert.equal((await pool.query("SELECT song_id FROM setlists JOIN lives ON lives.id=setlists.live_id WHERE lives.setlistfm_id='song-identity-fixture'")).rows[0].song_id, 381);
     } finally { axios.get = originalGet; }
     pass('real PostgreSQL manual create/edit, rename/re-register, CSV, draft, single and year import use the reviewed identity');
+    // A historical rename can leave normalized_title pointing at the old name.
+    await pool.query("INSERT INTO songs (title, normalized_title) VALUES ('Renamed Legacy Fixture', 'old legacy fixture')");
+    await pool.query("INSERT INTO songs (title, normalized_title, deleted_at) VALUES ('Deleted Fixture', 'deleted fixture', NOW())");
+    const collector = require('../services/collector');
+    const parsedLegacy = await collector.buildParsedSongs(['Old Legacy Fixture', 'Renamed Legacy Fixture']);
+    assert.equal(parsedLegacy[0].song_id, null);
+    assert.equal(parsedLegacy[1].song_id, (await pool.query("SELECT id FROM songs WHERE title='Renamed Legacy Fixture'")).rows[0].id);
+    const beforeLegacy = {
+        songs: (await pool.query('SELECT id,title,normalized_title,deleted_at FROM songs ORDER BY id')).rows,
+        setlists: (await pool.query('SELECT * FROM setlists ORDER BY id')).rows,
+        lives: (await pool.query('SELECT id,date,venue FROM lives ORDER BY id')).rows,
+    };
+    assert.equal((await request(app).post('/songs').send({ title: 'Old Legacy Fixture' })).status, 409);
+    assert.equal((await request(app).post('/songs').send({ title: 'Deleted Fixture' })).status, 409);
+    assert.equal((await request(app).put(`/songs/${renamed.song.id}`).send({ title: 'Old Legacy Fixture' })).status, 409);
+    const legacyCsv = 'live_date,venue,song,order_no\n2022-01-02,Legacy CSV Fixture,Old Legacy Fixture,1';
+    assert.equal((await request(app).post('/import/csv').attach('file', Buffer.from(legacyCsv), 'fixture.csv')).status, 409);
+    assert.equal((await request(app).post('/lives/1/import-setlist').send({ songs: [{ title: 'Old Legacy Fixture' }] })).status, 409);
+    await pool.query("INSERT INTO raw_setlists (id,live_id,raw_text) VALUES (2,1,'legacy synthetic fixture')");
+    assert.equal((await request(app).post('/drafts/2/commit').send({ liveId: 1, setlist: [{ title: 'Old Legacy Fixture', position: 1 }] })).status, 409);
+    axios.get = async () => ({ data: { total: 1, itemsPerPage: 20, setlist: [{
+        id: 'legacy-key-fixture', eventDate: '01-01-2024', venue: { name: 'Legacy Year Fixture' },
+        sets: { set: [{ song: [{ name: 'Old Legacy Fixture' }] }] },
+    }] } });
+    try {
+        const { createJob, getJob } = require('../services/collectJob');
+        const jobId = createJob(2024, 2024);
+        await require('../services/collectYears').collectYears(2024, 2024, 'fixture-not-a-key', jobId);
+        assert.equal(getJob(jobId).totalFailed, 1);
+        assert.equal(getJob(jobId).totalCreated, 0);
+    } finally { axios.get = originalGet; }
+    assert.deepEqual((await pool.query('SELECT id,title,normalized_title,deleted_at FROM songs ORDER BY id')).rows, beforeLegacy.songs);
+    assert.deepEqual((await pool.query('SELECT * FROM setlists ORDER BY id')).rows, beforeLegacy.setlists);
+    assert.deepEqual((await pool.query('SELECT id,date,venue FROM lives ORDER BY id')).rows, beforeLegacy.lives);
+    await assert.rejects(pool.query("INSERT INTO songs (title,normalized_title) VALUES ('Direct Constraint Fixture','old legacy fixture')"), err => err.code === '23505' && err.constraint === 'idx_songs_normalized_title');
+    pass('collector defers stale key to review; legacy key returns 409 across writes, snapshots survive and DB uniqueness remains');
     const old = (await pool.query('SELECT * FROM setlists WHERE live_id=1')).rows;
     await pool.query("INSERT INTO songs (id,title) VALUES (462,'ROSIER (LUNA SEA cover)')");
     assert.equal((await request(app).post('/lives/1/import-setlist').send({ songs: [{ title: 'rosier (LUNA SEA COVER)' }] })).status, 409);
