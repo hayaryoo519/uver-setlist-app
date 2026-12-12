@@ -50,6 +50,70 @@ router.get('/collector', async (req, res) => {
     }
 });
 
+// 公演単位の収集状態。記録のない試行を「未実行」と推定しない。
+router.get('/collector/lives/:liveId', async (req, res) => {
+    const { liveId } = req.params;
+    if (!/^[1-9]\d*$/.test(liveId) || !Number.isSafeInteger(Number(liveId))) {
+        return res.status(400).json({ message: '公演IDが不正です' });
+    }
+
+    try {
+        const id = Number(liveId);
+        const live = await db.query('SELECT id FROM lives WHERE id = $1', [id]);
+        if (live.rows.length === 0) return res.status(404).json({ message: '公演が見つかりません' });
+
+        const [published, drafts, attempt] = await Promise.all([
+            db.query('SELECT EXISTS(SELECT 1 FROM setlists WHERE live_id = $1) AS exists', [id]),
+            db.query(`SELECT status, COUNT(*)::int AS count FROM raw_setlists
+                      WHERE live_id = $1 GROUP BY status`, [id]),
+            db.query(`SELECT created_at, message, details FROM collector_logs
+                      WHERE details->>'liveId' = $1
+                        AND message IN ('X collection finished', 'X post fetch failed')
+                      ORDER BY created_at DESC, id DESC LIMIT 1`, [liveId]),
+        ]);
+
+        const counts = { pending: 0, approved: 0, rejected: 0 };
+        for (const row of drafts.rows) {
+            if (Object.hasOwn(counts, row.status)) counts[row.status] = Number(row.count) || 0;
+        }
+        const latest = attempt.rows[0];
+        const runId = latest?.details?.runId;
+        // 新しいログは監視起床回でまとめる。旧ログには識別子がないため
+        // 直近クエリだけを返し、スコープを明示する。
+        const entries = typeof runId === 'string' && runId
+            ? (await db.query(`SELECT message, details FROM collector_logs
+                               WHERE details->>'liveId' = $1 AND details->>'runId' = $2
+                                 AND message IN ('X collection finished', 'X post fetch failed')`,
+                              [liveId, runId])).rows
+            : latest ? [latest] : [];
+        const metric = key => entries.length > 0 && entries.every(row =>
+            Number.isSafeInteger(row.details?.[key]) && row.details[key] >= 0)
+            ? entries.reduce((sum, row) => sum + row.details[key], 0) : null;
+        const summary = latest ? {
+            fetched: metric('fetched'), candidates: metric('candidates'),
+            created: metric('created'), grouped: metric('grouped'), errors: metric('errors'),
+        } : null;
+        let result = 'unknown';
+        if (entries.length > 0) {
+            if (summary.created > 0) result = 'candidates_created';
+            else if (entries.some(row => row.message === 'X post fetch failed')) result = 'fetch_failed';
+            else if (summary.errors > 0) result = 'processing_error';
+            else if (summary.candidates > 0) result = 'candidates_existing';
+            else if (summary.candidates === 0) result = 'no_candidates';
+        }
+
+        return res.json({
+            liveId: id,
+            hasPublishedSetlist: Boolean(published.rows[0]?.exists),
+            drafts: counts,
+            latestAttempt: { at: latest?.created_at || null, scope: runId ? 'run' : latest ? 'query' : 'unknown', result, summary },
+        });
+    } catch (_) {
+        console.error('[logs] Live collection status fetch failed');
+        return res.status(500).json({ message: '収集状態の取得に失敗しました' });
+    }
+});
+
 // 週間分析データ取得
 router.get('/analysis', async (req, res) => {
     try {
