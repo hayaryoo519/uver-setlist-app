@@ -95,7 +95,7 @@ describe('Issue 279 synthetic official text path', () => {
         db.query.mockImplementation(async sql => sql.includes('FROM lives l') ? { rows: [live] } : { rows: [] });
         const run = jest.spyOn(collector, 'collect').mockResolvedValue(0);
         await monitor.monitor();
-        expect(run).toHaveBeenCalledWith('UVERworld Setlist 豊洲PIT', live.id);
+        expect(run).toHaveBeenCalledWith('UVERworld Setlist 豊洲PIT', live.id, '2026-12-11T22:00:00.000Z');
         jest.useRealTimers();
     });
 });

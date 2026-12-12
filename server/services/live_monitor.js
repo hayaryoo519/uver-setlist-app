@@ -142,7 +142,7 @@ async function monitor() {
             const runStartedAt = new Date();
             let created = 0;
             for (const q of buildQueries(live)) {
-                const count = await collector.collect(q, live.id);
+                const count = await collector.collect(q, live.id, runStartedAt.toISOString());
                 created += count;
                 if (count > 0) {
                     console.log(`[Monitor] Found ${count} potential setlists`);

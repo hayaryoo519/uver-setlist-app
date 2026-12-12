@@ -24,7 +24,7 @@ describe('GET /api/logs/collector/lives/:liveId', () => {
             if (sql.includes('FROM lives')) return { rows: [{ id: 1740 }] };
             if (sql.includes('FROM setlists')) return { rows: [{ exists: published }] };
             if (sql.includes('FROM raw_setlists')) return { rows: draftRows };
-            if (sql.includes('FROM collector_logs')) return { rows: logRows };
+            if (sql.includes('FROM collector_logs')) return { rows: sql.includes("details->>'runId'") ? logRows : logRows.slice(0, 1) };
             throw new Error('unexpected query');
         });
     });
@@ -53,7 +53,7 @@ describe('GET /api/logs/collector/lives/:liveId', () => {
         expect(res.body).toEqual({
             liveId: 1740, hasPublishedSetlist: false,
             drafts: { pending: 2, approved: 1, rejected: 0 },
-            latestAttempt: { at: null, result: 'unknown', summary: null },
+            latestAttempt: { at: null, scope: 'unknown', result: 'unknown', summary: null },
         });
     });
 
@@ -81,6 +81,18 @@ describe('GET /api/logs/collector/lives/:liveId', () => {
         expect(res.text).not.toContain('private-marker');
         const call = db.query.mock.calls.find(([sql]) => sql.includes('FROM collector_logs'));
         expect(call[1]).toEqual(['1740']);
+    });
+
+    it('aggregates one monitoring run so a later empty query does not hide an earlier draft', async () => {
+        const runId = '2026-12-11T22:00:00.000Z';
+        logRows = [
+            { created_at: '2026-12-11T22:00:02Z', message: 'X collection finished', details: { runId, fetched: 0, candidates: 0, created: 0, grouped: 0, errors: 0 } },
+            { created_at: '2026-12-11T22:00:01Z', message: 'X collection finished', details: { runId, fetched: 1, candidates: 1, created: 1, grouped: 0, errors: 0 } },
+        ];
+        const res = await request(app).get('/api/logs/collector/lives/1740').set('token', token());
+        expect(res.status).toBe(200);
+        expect(res.body.latestAttempt).toMatchObject({ scope: 'run', result: 'candidates_created', summary: { fetched: 1, candidates: 1, created: 1 } });
+        expect(db.query.mock.calls.find(([sql]) => sql.includes("details->>'runId'"))[1]).toEqual(['1740', runId]);
     });
 
     it('does not disclose database errors', async () => {

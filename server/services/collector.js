@@ -524,7 +524,7 @@ async function extractFromPostImages(post, live, stats) {
  * @throws {XCollectorAbortError} レート制限・認証エラー時（呼び出し側は残りのクエリを中止する）
  * @returns {number} 新規作成したドラフト数
  */
-async function collect(query, inputLiveId = null) {
+async function collect(query, inputLiveId = null, runId = null) {
     // レート制限チェック（同一ライブ × 同一クエリで 1 時間に 1 回）
     const now = Date.now();
     const cacheKey = `${inputLiveId ?? 'any'}::${query}`;
@@ -541,6 +541,7 @@ async function collect(query, inputLiveId = null) {
 
     const stats = {
         liveId: Number.isInteger(inputLiveId) ? inputLiveId : null,
+        runId,
         fetched: 0, candidates: 0, lowMatch: 0, created: 0, grouped: 0, errors: 0,
         imageOcr: 0, imageErrors: 0,
     };

@@ -77,18 +77,28 @@ router.get('/collector/lives/:liveId', async (req, res) => {
             if (Object.hasOwn(counts, row.status)) counts[row.status] = Number(row.count) || 0;
         }
         const latest = attempt.rows[0];
-        const details = latest?.details || {};
-        const metric = key => Number.isSafeInteger(details[key]) && details[key] >= 0 ? details[key] : null;
+        const runId = latest?.details?.runId;
+        // 新しいログは監視起床回でまとめる。旧ログには識別子がないため
+        // 直近クエリだけを返し、スコープを明示する。
+        const entries = typeof runId === 'string' && runId
+            ? (await db.query(`SELECT message, details FROM collector_logs
+                               WHERE details->>'liveId' = $1 AND details->>'runId' = $2
+                                 AND message IN ('X collection finished', 'X post fetch failed')`,
+                              [liveId, runId])).rows
+            : latest ? [latest] : [];
+        const metric = key => entries.length > 0 && entries.every(row =>
+            Number.isSafeInteger(row.details?.[key]) && row.details[key] >= 0)
+            ? entries.reduce((sum, row) => sum + row.details[key], 0) : null;
         const summary = latest ? {
             fetched: metric('fetched'), candidates: metric('candidates'),
             created: metric('created'), grouped: metric('grouped'), errors: metric('errors'),
         } : null;
         let result = 'unknown';
-        if (latest?.message === 'X post fetch failed') result = 'fetch_failed';
-        else if (latest?.message === 'X collection finished') {
+        if (entries.length > 0) {
             if (summary.created > 0) result = 'candidates_created';
-            else if (summary.candidates > 0) result = 'candidates_existing';
+            else if (entries.some(row => row.message === 'X post fetch failed')) result = 'fetch_failed';
             else if (summary.errors > 0) result = 'processing_error';
+            else if (summary.candidates > 0) result = 'candidates_existing';
             else if (summary.candidates === 0) result = 'no_candidates';
         }
 
@@ -96,7 +106,7 @@ router.get('/collector/lives/:liveId', async (req, res) => {
             liveId: id,
             hasPublishedSetlist: Boolean(published.rows[0]?.exists),
             drafts: counts,
-            latestAttempt: { at: latest?.created_at || null, result, summary },
+            latestAttempt: { at: latest?.created_at || null, scope: runId ? 'run' : latest ? 'query' : 'unknown', result, summary },
         });
     } catch (_) {
         console.error('[logs] Live collection status fetch failed');
