@@ -593,15 +593,20 @@ async function collect(query, inputLiveId = null) {
                 }
                 return resolvedLive;
             };
-            const hasEnoughSongs = async (songs) => {
+            const hasEnoughSongs = async (extracted) => {
                 const { liveType, minSongs } = await resolveLive();
-                if (songs.length >= minSongs) return true;
-                console.log(`[Collector] Skipping (${songs.length} songs < ${minSongs} for type=${liveType ?? 'unknown'})`);
+                // 公式IDの本文で明示的にセトリと示す短尺記録だけ8曲を許可する。
+                // 画像と非公式投稿は従来の公演種別ごとの基準を維持する。
+                const required = isOfficialSource(post) && !extracted.imageUrl &&
+                    /Setlist|セトリ|セットリスト/i.test(post.text || '')
+                    ? Math.min(minSongs, 8) : minSongs;
+                if (extracted.songs.length >= required) return true;
+                console.log(`[Collector] Skipping (${extracted.songs.length} songs < ${required} for type=${liveType ?? 'unknown'})`);
                 return false;
             };
 
             let extraction = await extractFromPostText(post, inputLive);
-            if (extraction && !(await hasEnoughSongs(extraction.songs))) {
+            if (extraction && !(await hasEnoughSongs(extraction))) {
                 extraction = null;
             }
 
@@ -609,7 +614,7 @@ async function collect(query, inputLiveId = null) {
             if (!extraction && canReadPostImages(post)) {
                 const { live } = await resolveLive();
                 extraction = await module.exports.extractFromPostImages(post, live, stats);
-                if (extraction && !(await hasEnoughSongs(extraction.songs))) {
+                if (extraction && !(await hasEnoughSongs(extraction))) {
                     extraction = null;
                 }
             }
@@ -627,10 +632,21 @@ async function collect(query, inputLiveId = null) {
                 console.log(`[Collector] Skipping (曲マスタ一致率 ${Math.round(matchRate * 100)}% < ${MIN_SONG_MATCH_RATE * 100}%)`);
                 continue;
             }
-            stats.candidates++;
 
             const songsText = extraction.songs.join('\n');
             const hash = generateHash(songsText);
+
+            // 同一投稿を別の検索語や再実行で取得し、抽出表記が揺れても下書きを増やさない。
+            if (post.post_id) {
+                const alreadyDrafted = await db.query(
+                    `SELECT raw_text_hash FROM raw_setlists
+                     WHERE live_id = $1 AND $2 = ANY(COALESCE(source_post_ids, ARRAY[]::TEXT[]))
+                     LIMIT 1`,
+                    [liveId, post.post_id]
+                );
+                if (alreadyDrafted.rows.length > 0 && alreadyDrafted.rows[0].raw_text_hash !== hash) continue;
+            }
+            stats.candidates++;
 
             // 重複チェック & グルーピング
             const existing = await db.query(
