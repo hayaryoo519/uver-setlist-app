@@ -40,6 +40,10 @@ function buildQueries(live) {
         queries.push(`UVERworld セットリスト ${live.venue}`);
     }
     queries.push(`UVERworld セトリ ${slashDate}`);
+    // 公式投稿の英語見出しも拾う。既存の5クエリ上限と収集間隔は維持する。
+    if (live.venue) {
+        queries.push(`UVERworld Setlist ${live.venue}`);
+    }
     if (live.tour_name) {
         queries.push(`UVERworld ${live.tour_name} セトリ`);
     }
@@ -138,7 +142,7 @@ async function monitor() {
             const runStartedAt = new Date();
             let created = 0;
             for (const q of buildQueries(live)) {
-                const count = await collector.collect(q, live.id);
+                const count = await collector.collect(q, live.id, runStartedAt.toISOString());
                 created += count;
                 if (count > 0) {
                     console.log(`[Monitor] Found ${count} potential setlists`);
