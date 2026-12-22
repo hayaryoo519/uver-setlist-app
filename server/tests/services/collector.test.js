@@ -340,6 +340,17 @@ describe('collector', () => {
     });
 
     describe('buildParsedSongs', () => {
+        it('keeps the OCR opening SE at position zero', async () => {
+            db.query.mockResolvedValueOnce({ rows: SONGS });
+
+            const parsed = await collector.buildParsedSongs(['0. SE', 'CORE PRIDE'], 'SE');
+
+            expect(parsed).toEqual([
+                { position: 0, title: 'SE', song_id: null, matched_title: null },
+                { position: 1, title: 'CORE PRIDE', song_id: 1, matched_title: 'CORE PRIDE' },
+            ]);
+        });
+
         it('曲マスタに一致した曲は song_id を持ち、不明曲は null になること', async () => {
             db.query.mockResolvedValueOnce({ rows: SONGS });
 
