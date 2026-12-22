@@ -22,7 +22,8 @@ const SETLIST_VISION_PROMPT = `この画像はライブのセットリストで�
 
 出力ルール：
 ・曲名のみを1行ずつ出力
-・番号は不要
+・通常の曲順番号は不要
+・セットリスト冒頭に SE の記載があれば、0番の項目として先頭に残す。曲名の記載がなければ SE、記載があれば SE: 曲名 の形式で出力する。画像にない SE は補わない
 ・説明文は不要`;
 
 async function createOpenAIClient() {
@@ -93,7 +94,12 @@ ${liveContext}
     return { is_setlist: parsed.is_setlist === true, songs };
 }
 
+function openingSe(text) {
+    return text?.trimStart().split('\n')[0].trim().match(/^(?:[0０](?:[.．]\s*|\s+))?(SE(?:\s|[:：]|$).*)$/i)?.[1];
+}
+
 module.exports = {
+    openingSe,
     SETLIST_VISION_PROMPT,
     readSetlistText,
     readSetlistFromPostImages,
