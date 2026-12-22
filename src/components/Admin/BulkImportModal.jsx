@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Check, AlertCircle, Upload, ArrowRight, Calendar, MapPin, List, Search, Plus, ListMusic } from 'lucide-react';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -14,6 +14,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     const [selectedLiveId, setSelectedLiveId] = useState(initialLiveId || '');
     const [activeLineId, setActiveLineId] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const nextAddedLineId = useRef(0);
 
     const sensors = useSensors(
         useSensor(PointerSensor),
@@ -77,17 +78,18 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
         const lines = rawText.split('\n').filter(l => l.trim());
         const parsed = lines.map((line, index) => {
             const originalText = line.trim();
+            const openingSe = index === 0 ? originalText.match(/^(?:[0０](?:[.．]\s*|\s+))?(SE(?:\s|[:：]|$).*)$/i)?.[1] : null;
             
             // 検索用にクリーンアップ（行頭の番号、M1、アンコール、SEなどを無視）
-            const cleanLine = originalText
-                .replace(/^([0-9０-９]+[\.\s]*|M[0-9]+[\.\s]*|アンコール[:：]*|Encore[:：]*|SE[:：]*|MC[:：]*)\s*/i, '')
+            const cleanLine = openingSe || originalText
+                .replace(/^((?:[0０][.．]\s*|[0-9０-９]*[1-9１-９][0-9０-９]*(?:[.．]\s*|\s+))|M[0-9]+[\.\s]*|アンコール[:：]*|Encore[:：]*|SE[:：]*|MC[:：]*)\s*/i, '')
                 .trim();
 
             // 楽曲リストの中からマッチするものを探す（完全一致 or クリーンアップ後の一致）
             const match = allSongs.find(s => {
-                const title = s.title.toLowerCase();
+                const title = s.title.normalize('NFKC').toLowerCase();
                 const ruby = s.ruby?.toLowerCase();
-                const searchStr = cleanLine.toLowerCase();
+                const searchStr = cleanLine.normalize('NFKC').toLowerCase();
                 
                 return title === searchStr || 
                        ruby === searchStr ||
@@ -97,6 +99,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
             return {
                 id: `line-${Date.now()}-${index}`,
                 original: originalText,
+                openingSe: Boolean(openingSe),
                 clean: cleanLine,
                 match: match ? { song: match } : null
             };
@@ -116,7 +119,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
 
     const handleDragEnd = (event) => {
         const { active, over } = event;
-        if (active.id !== over.id) {
+        if (over && active.id !== over.id) {
             setParsedLines((items) => {
                 const oldIndex = items.findIndex((item) => item.id === active.id);
                 const newIndex = items.findIndex((item) => item.id === over.id);
@@ -126,7 +129,16 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     };
 
     const handleMapSong = (song) => {
-        if (activeLineId === null) return;
+        if (activeLineId === null) {
+            const line = {
+                id: `added-${nextAddedLineId.current++}`,
+                original: song.title,
+                clean: song.title,
+                match: { song, confidence: 'manual' }
+            };
+            setParsedLines(prev => [...prev, line]);
+            return;
+        }
         setParsedLines(prev => prev.map(line => {
             if (line.id === activeLineId) {
                 return { ...line, match: { song, confidence: 'manual' } };
@@ -140,6 +152,8 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
             setActiveLineId(parsedLines[currentIndex + 1].id);
         }
     };
+
+    const firstPosition = parsedLines[0]?.openingSe ? 0 : 1;
 
     const handleConfirmSelection = () => {
         setStep(3);
@@ -159,7 +173,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 return {
                     songId: song?.id || null,
                     title: song?.title || item.clean, // songIdがない場合はタイトルで新規登録
-                    position: index + 1
+                    position: index + firstPosition
                 };
             });
 
@@ -245,9 +259,14 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                             <div className="flex-1 overflow-y-auto pr-2">
                                 <div className="flex justify-between items-center mb-3">
                                     <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">楽曲紐付けリスト</h3>
-                                    <span className="text-[10px] text-gray-500 bg-white/5 px-2 py-1 rounded">
-                                        {parsedLines.length} 行
-                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setActiveLineId(null)}
+                                        aria-pressed={activeLineId === null}
+                                        className="flex items-center gap-1 rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                                    >
+                                        <Plus size={14} /> 曲を追加
+                                    </button>
                                 </div>
                                 
                                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
@@ -258,7 +277,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                                     key={line.id}
                                                     id={line.id}
                                                     song={line.match?.song}
-                                                    index={index}
+                                                    index={index + firstPosition - 1}
                                                     isActive={activeLineId === line.id}
                                                     onEditStart={() => setActiveLineId(line.id)}
                                                     onRemove={() => handleRemoveLine(line.id)}
@@ -277,9 +296,9 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                 searchTerm={searchTerm}
                                 onSearchChange={setSearchTerm}
                                 onSelect={handleMapSong}
-                                isEditing={true}
-                                editingIndex={parsedLines.findIndex(l => l.id === activeLineId)}
-                                placeholder="紐付ける曲を検索..."
+                                isEditing={activeLineId !== null}
+                                editingIndex={parsedLines.findIndex(l => l.id === activeLineId) + firstPosition - 1}
+                                placeholder={activeLineId === null ? "追加する曲を検索..." : "紐付ける曲を検索..."}
                             />
                         </div>
                     )}
@@ -337,7 +356,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                     <div className="space-y-1.5">
                                         {parsedLines.map((item, idx) => (
                                             <div key={idx} className="flex items-center gap-3 text-sm">
-                                                <span className="text-gray-600 font-mono w-4">{idx + 1}.</span>
+                                                <span className="text-gray-600 font-mono w-4">{idx + firstPosition}.</span>
                                                 <span className={item.match ? 'text-gray-300' : 'text-blue-400 font-medium'}>
                                                     {item.match?.song.title || item.clean}
                                                 </span>
