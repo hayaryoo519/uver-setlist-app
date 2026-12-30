@@ -11,6 +11,7 @@ import { apiClient } from '../../lib/apiClient';
 
 
 const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => {
+    const [live, setLive] = useState(null);
     const [currentSetlist, setCurrentSetlist] = useState([]);
     const [allSongs, setAllSongs] = useState([]);
     const [searchTerm, setSearchTerm] = useState('');
@@ -63,6 +64,7 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                 apiClient.get('/api/songs'),
             ]);
 
+            setLive(liveData);
             if (liveData.setlist) {
                 setCurrentSetlist(liveData.setlist.map(item => ({
                     id: item.song_id,
@@ -112,8 +114,13 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
         }
     };
 
-    const handleBulkImport = (importedSongs) => {
-        const newItems = importedSongs.map(s => ({ ...s, tempId: `item-${s.id}-${Math.random()}` }));
+    // 編集中のリストの末尾へ追加する。DBへの保存は「Save Setlist」で行う。
+    const handleBulkImport = (_liveId, importedSongs) => {
+        const newItems = importedSongs.map(({ songId, title }) => ({
+            id: songId,
+            title,
+            tempId: `item-${songId}-${Math.random()}`
+        }));
         setCurrentSetlist(prev => [...prev, ...newItems]);
         setShowBulkImport(false);
     };
@@ -269,6 +276,9 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                         onClose={() => setShowBulkImport(false)}
                         onImport={handleBulkImport}
                         allSongs={allSongs}
+                        lives={live ? [live] : []}
+                        initialLiveId={liveId}
+                        appendTo={currentSetlist}
                     />
                 )}
 
