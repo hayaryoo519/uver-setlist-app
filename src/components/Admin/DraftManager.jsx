@@ -43,8 +43,14 @@ const DraftManager = ({ lives, allSongs, onSetlistImported }) => {
 
     const showToast = useCallback((message, type = 'success') => {
         setToast({ message, type });
-        setTimeout(() => setToast(null), 3000);
     }, []);
+
+    // 通知ごとに3秒を数え直し、差し替え・アンマウント時は前のタイマーを破棄する
+    useEffect(() => {
+        if (!toast) return;
+        const timer = setTimeout(() => setToast(null), 3000);
+        return () => clearTimeout(timer);
+    }, [toast]);
 
     // 編集・更新状態
     const [editingDraftId, setEditingDraftId] = useState(null);
