@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Check, AlertCircle, Upload, ArrowRight, Calendar, MapPin, List, Search, Plus, ListMusic } from 'lucide-react';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -210,9 +211,9 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     // 重複チェック (既にセットリストがあるか)
     const hasExistingSetlist = (selectedLive?.setlist?.length || 0) > 0;
 
-    return (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
-            <div className="bg-[#1e293b] rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col border border-white/10 shadow-2xl overflow-hidden">
+    return createPortal(
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[1001]">
+            <div className="bg-[#1e293b] rounded-xl max-w-3xl w-full max-h-[calc(100dvh-7rem)] md:max-h-[90vh] flex flex-col border border-white/10 shadow-2xl overflow-hidden">
                 {/* Header */}
                 <div className="p-6 border-b border-white/10 flex justify-between items-center bg-black/20">
                     <div>
@@ -237,7 +238,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 </div>
 
                 {/* Body */}
-                <div className="flex-1 overflow-y-auto p-6 bg-black/5">
+                <div className="flex-1 min-h-0 overflow-y-auto p-4 md:p-6 bg-black/5">
                     {step === 1 && (
                         <div className="space-y-4">
                             <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-lg flex gap-3 text-sm text-blue-200">
@@ -254,9 +255,9 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                     )}
 
                     {step === 2 && (
-                        <div className="flex flex-col md:flex-row gap-4 h-[65vh]">
+                        <div className="flex flex-col md:flex-row gap-4 md:h-[65vh]">
                             {/* LEFT: Mapping List */}
-                            <div className="flex-1 overflow-y-auto pr-2">
+                            <div className="flex-1 max-h-[30vh] md:max-h-none overflow-y-auto pr-2">
                                 <div className="flex justify-between items-center mb-3">
                                     <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">楽曲紐付けリスト</h3>
                                     <button
@@ -371,22 +372,22 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 </div>
 
                 {/* Footer */}
-                <div className="p-6 border-t border-white/10 bg-black/20 flex justify-between items-center">
-                    <div className="text-xs text-gray-500">
+                <div className="p-4 md:p-6 border-t border-white/10 bg-black/20 flex flex-wrap gap-2 justify-between items-center">
+                    <div className="text-xs text-gray-500 w-full md:w-auto">
                         {step === 2 && `${parsedLines.filter(l => l.match).length}/${parsedLines.length} 曲マッチ済み`}
                     </div>
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap gap-2 justify-end w-full md:w-auto">
                         {step > 1 && (
                             <button 
                                 onClick={() => setStep(step - 1)} 
-                                className="px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium"
+                                className="px-3 md:px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium whitespace-nowrap"
                             >
                                 戻る
                             </button>
                         )}
                         <button 
                             onClick={onClose} 
-                            className="px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium"
+                            className="px-3 md:px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium whitespace-nowrap"
                         >
                             キャンセル
                         </button>
@@ -395,7 +396,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                             <button
                                 onClick={handleParseText}
                                 disabled={!rawText.trim()}
-                                className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-blue-900/20 font-bold"
+                                className="px-3 md:px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-blue-900/20 font-bold whitespace-nowrap"
                             >
                                 解析して次へ <ArrowRight size={18} />
                             </button>
@@ -404,7 +405,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                         {step === 2 && (
                             <button
                                 onClick={handleConfirmSelection}
-                                className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 transition-all shadow-lg shadow-blue-900/20 font-bold"
+                                className="px-3 md:px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 transition-all shadow-lg shadow-blue-900/20 font-bold whitespace-nowrap"
                             >
                                 最終確認へ <ArrowRight size={18} />
                             </button>
@@ -414,7 +415,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                             <button
                                 onClick={handleFinalImport}
                                 disabled={!selectedLiveId}
-                                className={`px-6 py-2 ${hasExistingSetlist ? 'bg-red-600 hover:bg-red-500' : 'bg-green-600 hover:bg-green-500'} text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg font-bold`}
+                                className={`px-3 md:px-6 py-2 ${hasExistingSetlist ? 'bg-red-600 hover:bg-red-500' : 'bg-green-600 hover:bg-green-500'} text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg font-bold whitespace-nowrap`}
                             >
                                 <Check size={18} /> {hasExistingSetlist ? '上書きして確定' : 'セットリストを確定'}
                             </button>
@@ -422,7 +423,8 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                     </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };
 

@@ -286,7 +286,7 @@ const DraftManager = ({ lives, allSongs, onSetlistImported }) => {
                     <FileText size={20} />
                     セトリドラフト管理
                 </h3>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <div className="draft-manager-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                     <select
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
