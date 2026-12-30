@@ -64,8 +64,8 @@ router.get('/collector/lives/:liveId', async (req, res) => {
 
         const [published, drafts, attempt] = await Promise.all([
             db.query('SELECT EXISTS(SELECT 1 FROM setlists WHERE live_id = $1) AS exists', [id]),
-            db.query(`SELECT status, COUNT(*)::int AS count FROM raw_setlists
-                      WHERE live_id = $1 GROUP BY status`, [id]),
+            db.query(`SELECT id, status, source, parsed_json, source_url, source_urls
+                      FROM raw_setlists WHERE live_id = $1 ORDER BY created_at DESC, id DESC`, [id]),
             db.query(`SELECT created_at, message, details FROM collector_logs
                       WHERE details->>'liveId' = $1
                         AND message IN ('X collection finished', 'X post fetch failed')
@@ -74,7 +74,7 @@ router.get('/collector/lives/:liveId', async (req, res) => {
 
         const counts = { pending: 0, approved: 0, rejected: 0 };
         for (const row of drafts.rows) {
-            if (Object.hasOwn(counts, row.status)) counts[row.status] = Number(row.count) || 0;
+            if (Object.hasOwn(counts, row.status)) counts[row.status] += 1;
         }
         const latest = attempt.rows[0];
         const runId = latest?.details?.runId;
@@ -106,6 +106,17 @@ router.get('/collector/lives/:liveId', async (req, res) => {
             liveId: id,
             hasPublishedSetlist: Boolean(published.rows[0]?.exists),
             drafts: counts,
+            sources: drafts.rows.map(row => ({
+                id: row.id,
+                status: row.status,
+                source: row.source || null,
+                songs: Array.isArray(row.parsed_json) ? row.parsed_json.map(item => ({
+                    position: Number.isSafeInteger(item?.position) && item.position >= 0 ? item.position : null,
+                    title: typeof item?.title === 'string' && item.title.trim() ? item.title : null,
+                })) : null,
+                urls: [...new Set([row.source_url, ...(Array.isArray(row.source_urls) ? row.source_urls : [])]
+                    .filter(url => typeof url === 'string' && /^https?:\/\//i.test(url)))],
+            })),
             latestAttempt: { at: latest?.created_at || null, scope: runId ? 'run' : latest ? 'query' : 'unknown', result, summary },
         });
     } catch (_) {

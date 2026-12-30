@@ -7,6 +7,7 @@ import { apiClient } from '../../../lib/apiClient';
 import type { Live } from '../../../types/api';
 import SetlistEditor from '../SetlistEditor';
 import LiveMetadataEditor from '../LiveMetadataEditor';
+import LiveSourceSetlists from '../LiveSourceSetlists';
 import { useAdminMetadataReview, METADATA_REVIEW_QUERY_KEY } from '../../../hooks/queries/useAdminMetadataReview';
 import { METADATA_REVIEW_FILTERS, REVIEW_FIELD_LABELS, matchesMetadataReview } from '../../../utils/liveMetadataReview';
 import type { MetadataReviewFilter } from '../../../utils/liveMetadataReview';
@@ -66,6 +67,7 @@ const AdminLivesTab = ({ initialEditId, initialMetadataId, initialReviewFilter =
     const [metadataLive, setMetadataLive] = useState<Live | null>(null);
     const [showSetlistEditor, setShowSetlistEditor] = useState(false);
     const [selectedLiveForSetlist, setSelectedLiveForSetlist] = useState<Live | null>(null);
+    const [sourceLive, setSourceLive] = useState<Live | null>(null);
 
     const invalidateLives = () => Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.lives.all }),
@@ -353,6 +355,7 @@ const AdminLivesTab = ({ initialEditId, initialMetadataId, initialReviewFilter =
                                         <button onClick={() => openEditLive(live)} className="action-btn" title="Edit Live" style={{ color: '#fbbf24' }}><Edit2 size={18} /></button>
                                         <button onClick={() => setMetadataLive(live)} className="action-btn" title="追加情報を確認・修正" aria-label={`${live.tour_name}の追加情報を確認・修正`} style={{ color: '#7dd3fc' }}>属性</button>
                                         <button onClick={() => openSetlistEditor(live)} className="action-btn" title="Edit Setlist" style={{ color: '#3b82f6' }}><ListMusic size={18} /></button>
+                                        <button type="button" onClick={() => setSourceLive(live)} className="action-btn" title="取得元セトリを確認" aria-label={`${live.tour_name}の取得元セトリを確認`} style={{ color: '#a78bfa' }}>元</button>
                                         <button onClick={() => {
                                             const d = new Date(live.date);
                                             const q = `UVERworld ${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -380,6 +383,7 @@ const AdminLivesTab = ({ initialEditId, initialMetadataId, initialReviewFilter =
                         void queryClient.invalidateQueries({ queryKey: ['live'] });
                     }} />
             )}
+            {sourceLive && <LiveSourceSetlists key={sourceLive.id} liveId={sourceLive.id} liveTitle={sourceLive.tour_name} onClose={() => setSourceLive(null)} />}
 
             {/* Live Edit/Add Modal */}
             {showLiveModal && (
