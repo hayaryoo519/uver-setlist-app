@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import DraftManager from '../Admin/DraftManager';
 import { apiClient } from '../../lib/apiClient';
@@ -63,4 +63,33 @@ it('確定成功時はモーダルを閉じて通知し、一覧を再取得す�
     expect(screen.queryByRole('button', { name: 'セットリストを確定' })).not.toBeInTheDocument();
     expect(onSetlistImported).toHaveBeenCalledWith(7);
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
+});
+
+it('続けて出した通知も3秒間表示し、アンマウント時にタイマーを残さない', async () => {
+    apiClient.post.mockRejectedValueOnce(new Error('1件目の失敗')).mockRejectedValueOnce(new Error('2件目の失敗'));
+    const { unmount } = render(<DraftManager lives={lives} allSongs={songs} />);
+    const parse = await screen.findByRole('button', { name: /GPT整形/ });
+
+    vi.useFakeTimers();
+    try {
+        await act(async () => { fireEvent.click(parse); });
+        expect(screen.getByText('1件目の失敗')).toBeInTheDocument();
+        await act(async () => { vi.advanceTimersByTime(2000); });
+        await act(async () => { fireEvent.click(parse); });
+        // 1件目の期限（3秒）を過ぎても、2件目は表示開始から3秒間残る。
+        await act(async () => { vi.advanceTimersByTime(2999); });
+        expect(screen.getByText('2件目の失敗')).toBeInTheDocument();
+        await act(async () => { vi.advanceTimersByTime(1); });
+        expect(screen.queryByText('2件目の失敗')).not.toBeInTheDocument();
+
+        apiClient.post.mockRejectedValueOnce(new Error('3件目の失敗'));
+        await act(async () => { fireEvent.click(parse); });
+        expect(screen.getByText('3件目の失敗')).toBeInTheDocument();
+        const pending = vi.getTimerCount();
+        expect(pending).toBeGreaterThan(0);
+        unmount();
+        expect(vi.getTimerCount()).toBe(pending - 1);
+    } finally {
+        vi.useRealTimers();
+    }
 });

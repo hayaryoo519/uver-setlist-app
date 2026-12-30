@@ -17,6 +17,7 @@ const SongSelector = ({
     onTogglePreview,
     currentSetlistCount = 0,
     currentSetlist = [],
+    firstPosition = 1,
     onMoveSong,
     placeholder = "曲名を入力して検索..."
 }) => {
@@ -45,7 +46,7 @@ const SongSelector = ({
                         {currentSetlist.map((song, index) => (
                             <div key={song.tempId || index} className="flex items-center justify-between gap-2 text-xs text-slate-300 px-1 py-0.5 hover:bg-slate-800 rounded">
                                 <div className="flex items-center gap-2 min-w-0">
-                                    <span className="text-slate-500 font-mono w-5 text-right">{index + 1}.</span>
+                                    <span className="text-slate-500 font-mono w-5 text-right">{index + firstPosition}.</span>
                                     <span className="truncate">{song.title}</span>
                                 </div>
                                 <div className="flex items-center gap-0.5 flex-shrink-0">
