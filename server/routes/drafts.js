@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const db = require('../db');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
+const { lockLiveSetlist } = require('../utils/setlistLock');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const multer = require('multer');
 const path = require('path');
@@ -521,6 +522,7 @@ router.post('/:id/commit', authorize, adminCheck, async (req, res) => {
         }
 
         // 4. セットリスト更新 (削除 -> 挿入)
+        await lockLiveSetlist(client, liveId);
         await client.query('DELETE FROM setlists WHERE live_id = $1', [liveId]);
         
         for (const s of finalSongIds) {
