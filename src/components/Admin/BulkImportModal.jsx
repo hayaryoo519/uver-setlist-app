@@ -158,7 +158,10 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     };
 
     const isAppend = appendTo !== null;
-    const firstPosition = !isAppend && parsedLines[0]?.openingSe ? 0 : 1;
+    const isAppendToSongs = isAppend && appendTo.length > 0;
+    const firstPosition = !isAppendToSongs && parsedLines[0]?.openingSe ? 0 : 1;
+    // 取り込む最初の曲の曲順。曲があるリストへの追加では、その末尾に続ける。
+    const importPosition = isAppendToSongs ? appendTo.length + (appendTo[0].openingSe ? 0 : 1) : firstPosition;
 
     // 追加モード: 編集画面の楽曲追加と同じく、既にリストにある曲は重ねて追加しない。
     // 保存APIは楽曲IDだけを受け付けるため、未登録の曲が残る間は確定させない。
@@ -187,7 +190,8 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 return {
                     songId: song?.id || null,
                     title: song?.title || item.clean, // songIdがない場合はタイトルで新規登録
-                    position: index + firstPosition
+                    position: index + importPosition,
+                    ...(isAppend && { openingSe: Boolean(item.openingSe) })
                 };
             });
 
@@ -363,11 +367,8 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                 )}
 
                                 {isAppend && (
-                                    <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-lg text-sm text-blue-200 space-y-2">
+                                    <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-lg text-sm text-blue-200">
                                         <p>編集中のリスト（{currentSongCount}曲）の末尾に{linesToImport.length}曲を追加します。編集画面で「Save Setlist」を押すまで保存されません。</p>
-                                        {skippedLines.length > 0 && (
-                                            <p>既にリストにある曲は追加しません: {skippedLines.map(l => l.match.song.title).join('、')}</p>
-                                        )}
                                     </div>
                                 )}
 
@@ -388,7 +389,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                     <div className="space-y-1.5">
                                         {linesToImport.map((item, idx) => (
                                             <div key={idx} className="flex items-center gap-3 text-sm">
-                                                <span className="text-gray-600 font-mono w-4">{idx + firstPosition + (isAppend ? currentSongCount : 0)}.</span>
+                                                <span className="text-gray-600 font-mono w-4">{idx + importPosition}.</span>
                                                 <span className={item.match ? 'text-gray-300' : 'text-blue-400 font-medium'}>
                                                     {item.match?.song.title || item.clean}
                                                 </span>
@@ -404,8 +405,14 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
 
                 {/* Footer */}
                 <div className="p-4 md:p-6 border-t border-white/10 bg-black/20 flex flex-wrap gap-2 justify-between items-center">
-                    <div className="text-xs text-gray-500 w-full md:w-auto">
+                    <div className="text-xs text-gray-500 w-full md:w-auto md:flex-1 md:min-w-0">
                         {step === 2 && `${parsedLines.filter(l => l.match).length}/${parsedLines.length} 曲マッチ済み`}
+                        {/* 狭い画面でもスクロールせずに読めるよう、確定ボタンと同じ固定領域に置く */}
+                        {step === 3 && skippedLines.length > 0 && (
+                            <p role="status" className="max-h-16 overflow-y-auto text-yellow-300">
+                                既にリストにある{skippedLines.length}曲は追加しません: {skippedLines.map(l => l.match.song.title).join('、')}
+                            </p>
+                        )}
                     </div>
                     <div className="flex flex-wrap gap-2 justify-end w-full md:w-auto">
                         {step > 1 && (

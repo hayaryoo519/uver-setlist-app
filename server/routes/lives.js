@@ -326,6 +326,8 @@ router.put('/:id/setlist', authorize, adminCheck, async (req, res) => {
     try {
         const { id } = req.params;
         const { songs } = req.body; // Expect array of song_ids
+        // 冒頭SEを曲順0で保存する場合だけ0を受け取る。省略時は従来どおり1から始める。
+        const firstPosition = req.body.firstPosition === 0 ? 0 : 1;
 
         // Transaction mostly
         await db.query("BEGIN");
@@ -337,7 +339,7 @@ router.put('/:id/setlist', authorize, adminCheck, async (req, res) => {
         if (songs && songs.length > 0) {
             for (let i = 0; i < songs.length; i++) {
                 const songId = songs[i];
-                const position = i + 1;
+                const position = i + firstPosition;
                 await db.query(
                     "INSERT INTO setlists (live_id, song_id, position) VALUES ($1, $2, $3)",
                     [id, songId, position]

@@ -29,6 +29,9 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
     // セトリスト側のスクロールコンテナ参照
     const setlistScrollRef = useRef(null);
 
+    // 曲順0の印（openingSe）は行に付け、その行が先頭にある間だけ0から始める（ドラフト取り込みと同じ扱い）
+    const firstPosition = currentSetlist[0]?.openingSe ? 0 : 1;
+
     // 追加済み曲IDのセット（高速判定用）
     const addedSongIds = useMemo(() => new Set(currentSetlist.map(s => s.id)), [currentSetlist]);
 
@@ -66,9 +69,10 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
 
             setLive(liveData);
             if (liveData.setlist) {
-                setCurrentSetlist(liveData.setlist.map(item => ({
+                setCurrentSetlist(liveData.setlist.map((item, index) => ({
                     id: item.song_id,
                     title: item.title,
+                    openingSe: index === 0 && item.position === 0,
                     tempId: `item-${item.song_id}-${Math.random()}`
                 })));
             }
@@ -86,7 +90,11 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
         if (editingIndex !== null) {
             // Swap Mode
             const newList = [...currentSetlist];
-            newList[editingIndex] = { ...song, tempId: `item-${song.id}-${Math.random()}` };
+            newList[editingIndex] = {
+                ...song,
+                openingSe: currentSetlist[editingIndex].openingSe,
+                tempId: `item-${song.id}-${Math.random()}`
+            };
             setCurrentSetlist(newList);
             setEditingIndex(null); // Exit edit mode
         } else {
@@ -103,7 +111,7 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                 setCurrentSetlist([...currentSetlist, { ...song, tempId: newTempId }]);
 
                 // トースト通知
-                showToast(`「${song.title}」を追加しました（#${currentSetlist.length + 1}）`);
+                showToast(`「${song.title}」を追加しました（#${currentSetlist.length + firstPosition}）`);
                 // 追加後にリスト末尾へ自動スクロール
                 setTimeout(() => {
                     if (setlistScrollRef.current) {
@@ -116,9 +124,10 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
 
     // 編集中のリストの末尾へ追加する。DBへの保存は「Save Setlist」で行う。
     const handleBulkImport = (_liveId, importedSongs) => {
-        const newItems = importedSongs.map(({ songId, title }) => ({
+        const newItems = importedSongs.map(({ songId, title, openingSe }) => ({
             id: songId,
             title,
+            openingSe,
             tempId: `item-${songId}-${Math.random()}`
         }));
         setCurrentSetlist(prev => [...prev, ...newItems]);
@@ -159,7 +168,7 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
         setIsSaving(true);
         try {
             const songIds = currentSetlist.map(s => s.id);
-            await apiClient.put(`/api/lives/${liveId}/setlist`, { songs: songIds });
+            await apiClient.put(`/api/lives/${liveId}/setlist`, { songs: songIds, firstPosition });
             alert("Setlist saved successfully!");
             onClose();
         } catch (err) {
@@ -215,7 +224,7 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                             {editingIndex !== null && (
                                 <div className="text-xs text-yellow-400 flex items-center gap-2 bg-yellow-400/10 px-2 py-1 rounded border border-yellow-400/20">
                                     <Replace size={12} />
-                                    Select a song from the right to replace #{editingIndex + 1}
+                                    Select a song from the right to replace #{editingIndex + firstPosition}
                                     <button onClick={() => setEditingIndex(null)} className="ml-2 text-slate-400 hover:text-white"><X size={12} /></button>
                                 </div>
                             )}
@@ -241,9 +250,9 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                                                 key={song.tempId}
                                                 id={song.tempId}
                                                 song={song}
-                                                index={index}
-                                                onRemove={handleRemoveSong}
-                                                onEditStart={setEditingIndex}
+                                                index={index + firstPosition - 1}
+                                                onRemove={() => handleRemoveSong(index)}
+                                                onEditStart={() => setEditingIndex(index)}
                                                 isEditingTarget={editingIndex === index}
                                             />
                                         ))}
@@ -266,6 +275,7 @@ const SetlistEditor = ({ liveId, onClose, liveDate, liveTitle, onEditLive }) => 
                         onTogglePreview={() => setShowSetlistPreview(!showSetlistPreview)}
                         currentSetlistCount={currentSetlist.length}
                         currentSetlist={currentSetlist}
+                        firstPosition={firstPosition}
                         onMoveSong={handleMoveSong}
                     />
                 </div>
