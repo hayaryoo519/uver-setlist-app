@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const db = require('../db');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
+const { lockLiveSetlist } = require('../utils/setlistLock');
 const { authorize, adminCheck, getOptionalUserId } = require('../middleware/authorization');
 const { normalizeVenueName } = require('../utils/songTranslations');
 const { notifyNewLive } = require('../utils/pushNotification');
@@ -323,41 +324,50 @@ router.put('/:id', authorize, adminCheck, async (req, res) => {
 
 // UPDATE Setlist for a Live (Admin only)
 router.put('/:id/setlist', authorize, adminCheck, async (req, res) => {
+    let client;
+    let rollbackError;
     try {
         const { id } = req.params;
         const { songs } = req.body; // Expect array of song_ids
         // 冒頭SEを曲順0で保存する場合だけ0を受け取る。省略時は従来どおり1から始める。
         const firstPosition = req.body.firstPosition === 0 ? 0 : 1;
 
-        // Transaction mostly
-        await db.query("BEGIN");
+        // pool.queryは文ごとに別の接続を使いうるため、専用接続でトランザクションを完結させる
+        client = await db.pool.connect();
+        await client.query("BEGIN");
+        await lockLiveSetlist(client, id);
 
         // 1. Delete existing setlist
-        await db.query("DELETE FROM setlists WHERE live_id = $1", [id]);
+        await client.query("DELETE FROM setlists WHERE live_id = $1", [id]);
 
         // 2. Insert new
         if (songs && songs.length > 0) {
             for (let i = 0; i < songs.length; i++) {
                 const songId = songs[i];
                 const position = i + firstPosition;
-                await db.query(
+                await client.query(
                     "INSERT INTO setlists (live_id, song_id, position) VALUES ($1, $2, $3)",
                     [id, songId, position]
                 );
             }
             // 曲が1曲以上登録されたらNORMALに自動更新
-            await db.query(
+            await client.query(
                 "UPDATE lives SET setlist_status = 'NORMAL' WHERE id = $1",
                 [id]
             );
         }
 
-        await db.query("COMMIT");
+        await client.query("COMMIT");
         res.json({ message: "Setlist updated" });
     } catch (err) {
-        await db.query("ROLLBACK");
+        if (client) {
+            try { await client.query("ROLLBACK"); } catch (error) { rollbackError = error; }
+        }
         console.error('[lives] Setlist update failed');
         res.status(500).send("Server Error");
+    } finally {
+        // ROLLBACKできなかった接続は再利用せず破棄する
+        if (client) client.release(rollbackError);
     }
 });
 
@@ -375,6 +385,7 @@ router.post('/:id/import-setlist', authorize, adminCheck, async (req, res) => {
         client = await db.pool.connect();
         await client.query("BEGIN");
         await lockSongRegistration(client);
+        await lockLiveSetlist(client, id);
 
         // 1. Delete existing setlist
         await client.query("DELETE FROM setlists WHERE live_id = $1", [id]);
