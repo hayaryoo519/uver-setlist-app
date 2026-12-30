@@ -127,3 +127,10 @@
     .modal-content { padding: 20px !important; width: 95% !important; }
     .modal-content h2 { font-size: 1.2rem !important; }
 }
+
+@media (max-width: 480px) {
+    .draft-manager-actions { width: 100%; flex-wrap: wrap; }
+    .draft-manager-actions select { flex: 1; }
+    .draft-manager-actions > .btn-primary,
+    .draft-manager-actions > .btn-secondary { flex: 1 1 calc(50% - 4px); justify-content: center; white-space: nowrap; }
+}

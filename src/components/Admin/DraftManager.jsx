@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Trash2, Loader, Sparkles, ArrowRight, FileText, Clock, CheckCircle, XCircle, RefreshCw, AlertCircle, Image as ImageIcon, ExternalLink, Users, MapPin, ClipboardList } from 'lucide-react';
 import BulkImportModal from './BulkImportModal';
 import { apiClient } from '../../lib/apiClient';
@@ -286,7 +287,7 @@ const DraftManager = ({ lives, allSongs, onSetlistImported }) => {
                     <FileText size={20} />
                     セトリドラフト管理
                 </h3>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <div className="draft-manager-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                     <select
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
@@ -854,18 +855,20 @@ const DraftManager = ({ lives, allSongs, onSetlistImported }) => {
                 </div>
             )}
 
-            {/* トースト通知 */}
-            {toast && (
+            {/* トースト通知（bodyへポータル化したモーダルz-1001・下部ナビより前面、操作ボタンと重ならない上部に表示） */}
+            {toast && createPortal(
                 <div style={{
-                    position: 'fixed', bottom: '24px', left: '50%', transform: 'translateX(-50%)',
-                    padding: '12px 24px', borderRadius: '8px', zIndex: 60,
+                    position: 'fixed', top: '24px', left: '50%', transform: 'translateX(-50%)',
+                    padding: '12px 24px', borderRadius: '8px', zIndex: 1100,
+                    width: 'max-content', maxWidth: 'calc(100vw - 32px)', pointerEvents: 'none',
                     fontSize: '14px', fontWeight: '500', color: '#fff',
                     background: toast.type === 'error' ? '#ef4444' : '#10b981',
                     boxShadow: '0 10px 40px rgba(0,0,0,0.5)',
                     animation: 'toastSlideUp 0.3s ease-out'
                 }}>
                     {toast.message}
-                </div>
+                </div>,
+                document.body
             )}
 
             <style>{`
