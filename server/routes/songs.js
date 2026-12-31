@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { authorize, adminCheck, getCurrentUser } = require('../middleware/authorization');
 const { registrationTitle, lockSongRegistration, findSong, identityError, identityStatus, assertNormalizedTitleAvailable } = require('../utils/songIdentity');
 
@@ -391,7 +392,7 @@ router.post('/', authorize, adminCheck, async (req, res) => {
         await client.query('COMMIT');
         res.json(newSong.rows[0]);
     } catch (err) {
-        if (client) await client.query('ROLLBACK');
+        if (client) await rollback(client);
         console.error('Song creation error: details suppressed');
         const status = identityStatus(err);
         res.status(status).json({ message: status === 409 ? 'Song identity requires administrator review' : 'Server Error' });
@@ -428,7 +429,7 @@ router.put('/:id', authorize, adminCheck, async (req, res) => {
 
         res.json(updateSong.rows[0]);
     } catch (err) {
-        if (client) await client.query('ROLLBACK');
+        if (client) await rollback(client);
         console.error('Song update error: details suppressed');
         res.status(identityStatus(err)).json({ message: 'Song update failed' });
     } finally {
@@ -478,7 +479,7 @@ router.patch('/:id/restore', authorize, adminCheck, async (req, res) => {
 
         res.json(result.rows[0]);
     } catch (err) {
-        if (client) await client.query('ROLLBACK');
+        if (client) await rollback(client);
         console.error('Song restoration error: details suppressed');
         res.status(err.songIdentityStatus || 500).json({ message: 'Song restoration failed' });
     } finally {

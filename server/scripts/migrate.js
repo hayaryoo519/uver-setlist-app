@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
+const { watchPool } = require('../utils/dbConnection');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 // dry-run モードの判定
@@ -24,13 +25,13 @@ const isDryRun = process.argv.includes('--dry-run');
 // アドバイザリーロック用の固定キー
 const MIGRATION_LOCK_KEY = 123456;
 
-const pool = new Pool({
+const pool = watchPool(new Pool({
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     host: process.env.DB_HOST,
     port: process.env.DB_PORT,
     database: process.env.DB_NAME,
-});
+}));
 
 /**
  * schema_migrations テーブルを作成する（存在しない場合のみ）
