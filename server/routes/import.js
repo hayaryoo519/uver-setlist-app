@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const multer = require('multer');
@@ -159,7 +160,7 @@ async function processCSVData(rows, res) {
         });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         throw err;
     } finally {
         client.release();

@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { lockLiveSetlist } = require('../utils/setlistLock');
 const { authorize, adminCheck, getOptionalUserId } = require('../middleware/authorization');
@@ -259,7 +260,7 @@ router.post('/', authorize, adminCheck, async (req, res) => {
                 await saveMetadataCandidates(client, newLive.rows[0].id, candidates, req.user.user_id);
                 await client.query('COMMIT');
             } catch (err) {
-                try { await client.query('ROLLBACK'); } catch { /* 元のエラーを維持 */ }
+                await rollback(client);
                 if (err.code === '23505') { err.statusCode = 409; err.message = 'Live already imported'; }
                 throw err;
             } finally {
@@ -412,7 +413,7 @@ router.post('/:id/import-setlist', authorize, adminCheck, async (req, res) => {
         res.json({ message: "Setlist imported successfully", count: songs.length });
 
     } catch (err) {
-        if (client) await client.query("ROLLBACK");
+        if (client) await rollback(client);
         console.error('[lives] Setlist import failed');
         res.status(identityStatus(err)).json({ message: "Failed to import setlist" });
     } finally {

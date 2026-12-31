@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
 const { lockLiveSetlist } = require('../utils/setlistLock');
 const { authorize, adminCheck } = require('../middleware/authorization');
@@ -553,7 +554,7 @@ router.post('/:id/commit', authorize, adminCheck, async (req, res) => {
         res.json({ message: 'セットリストを確定しました', liveId, songCount: finalSongIds.length });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         console.error('Commit エラー: 詳細は非表示');
         const status = identityStatus(err);
         res.status(status).json({ message: '確定処理に失敗しました', error: status === 409 ? 'Song identity requires administrator review' : 'Internal Server Error' });

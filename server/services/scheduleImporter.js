@@ -1,5 +1,6 @@
 const axios = require('axios');
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { normalizeVenueName } = require('../utils/songTranslations');
 const { notifyAdmins } = require('../utils/pushNotification');
 const { buildOfficialCandidates, saveMetadataCandidates } = require('./liveMetadataCandidates');
@@ -502,7 +503,7 @@ async function metadataTransaction(action) {
         await client.query('COMMIT');
         return result;
     } catch (err) {
-        try { await client.query('ROLLBACK'); } catch { /* 元のエラーを維持 */ }
+        await rollback(client);
         throw err;
     } finally {
         client.release();
