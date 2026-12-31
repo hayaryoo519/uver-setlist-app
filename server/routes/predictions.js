@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { authorize, getOptionalUserId } = require('../middleware/authorization');
 const { isLiveClosed } = require('../utils/date');
 
@@ -236,7 +237,7 @@ router.post('/', authorize, async (req, res) => {
         await client.query('COMMIT');
         res.json(newPred.rows[0]);
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         if (err.code === '23505') {
             // UNIQUE制約違反 (同一ユーザー・同一ライブID)
             const existing = await db.query(
@@ -299,7 +300,7 @@ router.put('/:id', authorize, async (req, res) => {
         await client.query('COMMIT');
         res.json(updated.rows[0]);
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         console.error('Update prediction error: details suppressed');
         res.status(500).send('Server Error');
     } finally {

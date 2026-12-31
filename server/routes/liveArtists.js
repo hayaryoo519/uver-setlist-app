@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const { normalizeArtistName, validateArtist } = require('../utils/liveArtists');
 router.use(authorize, adminCheck);
@@ -50,7 +51,7 @@ function save(isUpdate) {
             await client.query('COMMIT');
             res.status(isUpdate ? 200 : 201).json(after);
         } catch (err) {
-            if (client) { try { await client.query('ROLLBACK'); } catch { /* 元のエラーを維持 */ } }
+            if (client) await rollback(client);
             const status = err.code === '23505' ? 409 : err.statusCode || 500;
             res.status(status).json({ message: err.code === '23505' ? 'Artist name already registered; select the existing artist' : err.statusCode ? err.message : 'Artist save failed' });
         } finally { if (client) client.release(); }

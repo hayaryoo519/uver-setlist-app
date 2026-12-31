@@ -15,7 +15,7 @@ describe('migration advisory lock', () => {
             release: jest.fn(),
         };
         const end = jest.fn(async () => {});
-        Pool.mockImplementation(() => ({ connect: async () => client, end }));
+        Pool.mockImplementation(() => ({ connect: async () => client, end, on: jest.fn() }));
         const { runMigrations } = require('../../scripts/migrate');
         const previousExitCode = process.exitCode;
         const log = jest.spyOn(console, 'error').mockImplementation(() => {});

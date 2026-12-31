@@ -1,5 +1,6 @@
 const axios = require('axios');
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { getJob, updateJob } = require('./collectJob');
 const { buildSetlistCandidates, saveMetadataCandidates } = require('./liveMetadataCandidates');
 const festivalPattern = new RegExp(require('../utils/liveTagRules.json').patterns.festival);
@@ -127,7 +128,7 @@ async function collectYear(year, apiKey, jobId) {
                 const job = getJob(jobId);
                 updateJob(jobId, { totalCreated: (job?.totalCreated || 0) + 1 });
             } catch (err) {
-                await client.query('ROLLBACK');
+                await rollback(client);
                 const job = getJob(jobId);
                 updateJob(jobId, { totalFailed: (job?.totalFailed || 0) + 1 });
                 await logToDb('error', `${year}年収集エラー: ${err.message}`, { setlistId: setlist.id });
