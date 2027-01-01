@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { resolveSong, lockSongRegistration, identityStatus } = require('../utils/songIdentity');
+const { lockLiveSetlist } = require('../utils/setlistLock');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const multer = require('multer');
 const path = require('path');
@@ -8,7 +10,7 @@ const fs = require('fs');
 const { notifyDraftAdded } = require('../utils/lineNotification');
 // 重複検知ハッシュは services/collector.js と共通の実装を使う
 const { generateHash } = require('../utils/setlistHash');
-const { readSetlistText } = require('../utils/setlistVision');
+const { openingSe, readSetlistText } = require('../utils/setlistVision');
 
 // アップロード先ディレクトリの設定と自動作成
 const uploadDir = path.join(__dirname, '../uploads');
@@ -68,9 +70,9 @@ function normalizeText(text) {
 function cleanRawText(text) {
     if (!text) return [];
     return text
-        .split('\n')
-        .map(line => line
-            .replace(/^([0-9０-９]+[.．\s]*|M[0-9]+[.．\s]*|EN[0-9]*[.．\s]*|SETLIST[0-9]*[.．\s]*|アンコール[:：]?\s*|Encore[:：]?\s*|SE[:：]?\s*|MC[:：]?\s*)/i, '')
+        .trimStart().split('\n')
+        .map((line, index) => (index === 0 && openingSe(line)) || line
+            .replace(/^((?:[0０][.．]\s*|[0-9０-９]*[1-9１-９][0-9０-９]*(?:[.．]\s*|\s+))|M[0-9]+[.．\s]*|EN[0-9]*[.．\s]*|SETLIST[0-9]*[.．\s]*|アンコール[:：]?\s*|Encore[:：]?\s*|SE[:：]?\s*|MC[:：]?\s*)/i, '')
             .trim()
         )
         .filter(line => line !== '' && line.length > 1)
@@ -80,9 +82,10 @@ function cleanRawText(text) {
 /**
  * クリーンな行リストからparsed_json形式に変換する
  */
-function buildParsedJson(lines) {
+function buildParsedJson(lines, text) {
+    const firstPosition = openingSe(text) ? 0 : 1;
     return lines.map((title, index) => ({
-        position: index + 1,
+        position: index + firstPosition,
         title: title
     }));
 }
@@ -164,7 +167,7 @@ router.post('/upload', authorize, adminCheck, upload.single('image'), async (req
             return res.status(422).json({ message: 'セットリストの曲名を1件も抽出できませんでした。画像を確認してください。' });
         }
 
-        const parsedJson = buildParsedJson(cleanedLines);
+        const parsedJson = buildParsedJson(cleanedLines, rawText);
         const hash = generateHash(cleanedLines.join('\n'));
         const confidence = await calculateConfidence(cleanedLines, rawText);
 
@@ -230,7 +233,7 @@ router.post('/', authorize, adminCheck, async (req, res) => {
 
         // 前処理でparsed_jsonを自動生成
         const cleanedLines = cleanRawText(rawText);
-        const parsedJson = buildParsedJson(cleanedLines);
+        const parsedJson = buildParsedJson(cleanedLines, rawText);
 
         const result = await db.query(
             `INSERT INTO raw_setlists (live_id, source, raw_text, parsed_json, status, duplicate_count, official_setlist)
@@ -336,7 +339,7 @@ router.patch('/:id', authorize, adminCheck, async (req, res) => {
             updates.push(`confidence = $${paramIndex++}`);
             params.push(confidence);
             updates.push(`parsed_json = $${paramIndex++}`);
-            params.push(JSON.stringify(buildParsedJson(cleanedLines)));
+            params.push(JSON.stringify(buildParsedJson(cleanedLines, rawText)));
         }
 
         if (officialSetlist !== undefined) {
@@ -399,7 +402,8 @@ router.post('/:id/parse', authorize, adminCheck, async (req, res) => {
 
         // 前処理
         const cleanedLines = cleanRawText(draft.raw_text);
-        const cleanedText = cleanedLines.join('\n');
+        const se = openingSe(draft.raw_text);
+        const cleanedText = (se ? cleanedLines.slice(1) : cleanedLines).join('\n');
 
         // OpenAI API呼び出し
         const OpenAI = (await import('openai')).default;
@@ -439,6 +443,10 @@ router.post('/:id/parse', authorize, adminCheck, async (req, res) => {
         } catch (parseErr) {
             console.error('GPTレスポンスのパースエラー: 詳細は非表示');
             return res.status(500).json({ message: 'GPTの応答をパースできませんでした' });
+        }
+
+        if (se) {
+            parsedJson = [{ position: 0, title: se }, ...parsedJson.map((song, index) => ({ ...song, position: index + 1 }))];
         }
 
         // DBを更新
@@ -515,6 +523,7 @@ router.post('/:id/commit', authorize, adminCheck, async (req, res) => {
         }
 
         // 4. セットリスト更新 (削除 -> 挿入)
+        await lockLiveSetlist(client, liveId);
         await client.query('DELETE FROM setlists WHERE live_id = $1', [liveId]);
         
         for (const s of finalSongIds) {
@@ -545,7 +554,7 @@ router.post('/:id/commit', authorize, adminCheck, async (req, res) => {
         res.json({ message: 'セットリストを確定しました', liveId, songCount: finalSongIds.length });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         console.error('Commit エラー: 詳細は非表示');
         const status = identityStatus(err);
         res.status(status).json({ message: '確定処理に失敗しました', error: status === 409 ? 'Song identity requires administrator review' : 'Internal Server Error' });

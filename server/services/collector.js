@@ -1,3 +1,4 @@
+const { openingSe } = require('../utils/setlistVision');
 const db = require('../db');
 const { normalizeForHash: normalizeText, generateHash } = require('../utils/setlistHash');
 const xClient = require('./xClient');
@@ -95,7 +96,7 @@ function matchSong(title, songs) {
  * 抽出した曲名リストを parsed_json 形式へ変換する
  * 曲マスタに一致した場合は song_id を持たせ、不明曲は song_id: null（管理画面で要確認）
  */
-async function buildParsedSongs(titles) {
+async function buildParsedSongs(titles, se = null) {
     let songs = [];
     try {
         songs = await loadSongs();
@@ -103,10 +104,11 @@ async function buildParsedSongs(titles) {
         console.warn('[Collector] 曲マスタの取得に失敗しました: details suppressed');
     }
 
-    return titles.map((title, index) => {
+    return titles.map((originalTitle, index) => {
+        const title = index === 0 && se ? se : originalTitle;
         const matched = songs.length > 0 ? matchSong(title, songs) : null;
         return {
-            position: index + 1,
+            position: index + (se ? 0 : 1),
             title,
             song_id: matched ? matched.id : null,
             matched_title: matched ? matched.title : null,
@@ -601,8 +603,9 @@ async function collect(query, inputLiveId = null, runId = null) {
                 const required = isOfficialSource(post) && !extracted.imageUrl &&
                     /Setlist|セトリ|セットリスト/i.test(post.text || '')
                     ? Math.min(minSongs, 8) : minSongs;
-                if (extracted.songs.length >= required) return true;
-                console.log(`[Collector] Skipping (${extracted.songs.length} songs < ${required} for type=${liveType ?? 'unknown'})`);
+                const songCount = extracted.songs.length - Number(Boolean(extracted.imageUrl && openingSe(extracted.songs[0])));
+                if (songCount >= required) return true;
+                console.log(`[Collector] Skipping (${songCount} songs < ${required} for type=${liveType ?? 'unknown'})`);
                 return false;
             };
 
@@ -626,8 +629,10 @@ async function collect(query, inputLiveId = null, runId = null) {
             // 曲マスタ一致率での足切り。
             // 同じフェスに出演した他アーティストのセトリが同一クエリで引っかかるため、
             // UVERworld の曲が一定割合含まれないものは対象外とする。
-            const parsedSongs = await buildParsedSongs(extraction.songs);
-            const matchRate = parsedSongs.filter((s) => s.song_id).length / parsedSongs.length;
+            const se = extraction.imageUrl ? openingSe(extraction.songs[0]) : null;
+            const parsedSongs = await buildParsedSongs(extraction.songs, se);
+            const tracks = se ? parsedSongs.slice(1) : parsedSongs;
+            const matchRate = tracks.filter((s) => s.song_id).length / tracks.length;
             if (matchRate < MIN_SONG_MATCH_RATE) {
                 stats.lowMatch++;
                 console.log(`[Collector] Skipping (曲マスタ一致率 ${Math.round(matchRate * 100)}% < ${MIN_SONG_MATCH_RATE * 100}%)`);

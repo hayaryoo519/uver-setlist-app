@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const crypto = require('crypto');
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { createOnThisDayDraft } = require('../services/socialPostDrafts');
 const { authorize, adminCheck } = require('../middleware/authorization');
 
@@ -181,7 +182,7 @@ router.post('/:id/publish', async (req, res) => {
         await client.query('COMMIT');
         res.json(result.rows[0]);
     } catch (err) {
-        await client.query('ROLLBACK');
+        await rollback(client);
         console.error('[social-posts] publish error: details suppressed');
         res.status(500).json({ message: '投稿済みへの更新に失敗しました' });
     } finally {

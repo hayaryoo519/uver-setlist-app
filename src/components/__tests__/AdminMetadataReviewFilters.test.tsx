@@ -30,6 +30,17 @@ const filter = (value: string) => fireEvent.change(screen.getByLabelText('追加
 const visible = (name: string) => !!screen.queryByText(name, { selector: 'div' });
 
 describe('管理一覧の追加情報レビュー', () => {
+    it('公演の取得元セトリを読み取り専用で開ける', async () => {
+        mocks.get.mockResolvedValueOnce({ hasPublishedSetlist: false, sources: [
+            { id: 12, status: 'pending', source: 'ocr', songs: [{ position: 0, title: 'Intro' }], urls: [] },
+        ] });
+        render(<AdminLivesTab />);
+        fireEvent.click(screen.getByRole('button', { name: 'Birthday Showの取得元セトリを確認' }));
+        expect(await screen.findByText(/保存位置 0: Intro/)).toBeInTheDocument();
+        expect(mocks.get).toHaveBeenCalledWith('/api/logs/collector/lives/1', expect.any(Object));
+        fireEvent.click(screen.getByRole('button', { name: '閉じる' }));
+        expect(screen.queryByRole('dialog', { name: 'Birthday Showの取得元セトリ' })).not.toBeInTheDocument();
+    });
     it('件数と未確認理由を表示し、未取得を確認済みと扱わない', () => {
         render(<AdminLivesTab />);
         expect(screen.getByRole('option', { name: '未確認（2）' })).toBeInTheDocument();

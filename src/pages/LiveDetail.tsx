@@ -178,7 +178,8 @@ function LiveDetail() {
                                         <div className="group flex items-center py-4 px-5 rounded-2xl hover:bg-white/5 transition-all duration-300 border border-transparent hover:border-slate-800 hover:scale-[1.01] active:scale-95 shadow-lg hover:shadow-blue-500/5">
                                             {/* Song Number (Replaces Thumbnail) */}
                                             <div className="w-10 h-10 flex items-center justify-center font-mono text-sm font-black text-slate-500 group-hover:text-blue-500 transition-colors bg-slate-900/50 rounded-xl border border-slate-800/50 mr-5 flex-shrink-0 group-hover:border-blue-500/30">
-                                                {String(song.position || index + 1).padStart(2, '0')}
+                                                {/* 曲順0は冒頭SE。曲順がない場合だけ並び順で補う */}
+                                                {song.position === 0 ? 'SE' : String(song.position || index + 1).padStart(2, '0')}
                                             </div>
 
                                             <div className="flex-1 min-w-0">

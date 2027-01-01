@@ -47,14 +47,36 @@ describe('GET /api/logs/collector/lives/:liveId', () => {
     });
 
     it('reports missing logs as unknown even when a draft exists', async () => {
-        draftRows = [{ status: 'pending', count: 2 }, { status: 'approved', count: 1 }];
+        draftRows = [
+            { id: 1, status: 'pending', source: 'x', parsed_json: null, source_url: null, source_urls: null },
+            { id: 2, status: 'pending', source: 'ocr', parsed_json: null, source_url: null, source_urls: null },
+            { id: 3, status: 'approved', source: null, parsed_json: null, source_url: null, source_urls: null },
+        ];
         const res = await request(app).get('/api/logs/collector/lives/1740').set('token', token());
         expect(res.status).toBe(200);
         expect(res.body).toEqual({
             liveId: 1740, hasPublishedSetlist: false,
             drafts: { pending: 2, approved: 1, rejected: 0 },
+            sources: [
+                { id: 1, status: 'pending', source: 'x', songs: null, urls: [] },
+                { id: 2, status: 'pending', source: 'ocr', songs: null, urls: [] },
+                { id: 3, status: 'approved', source: null, songs: null, urls: [] },
+            ],
             latestAttempt: { at: null, scope: 'unknown', result: 'unknown', summary: null },
         });
+    });
+
+    it('returns only saved source songs and links for the requested live', async () => {
+        draftRows = [{ id: 5, status: 'pending', source: 'x',
+            parsed_json: [{ position: 0, title: 'Intro' }, { position: 2, title: 'Second' }, { title: 'Unknown position' }],
+            source_url: 'https://x.com/example/1',
+            source_urls: ['https://x.com/example/1', 'https://x.com/example/2', 'javascript:alert(1)'] }];
+        const res = await request(app).get('/api/logs/collector/lives/1740').set('token', token());
+        expect(res.status).toBe(200);
+        expect(res.body.sources).toEqual([{ id: 5, status: 'pending', source: 'x',
+            songs: [{ position: 0, title: 'Intro' }, { position: 2, title: 'Second' }, { position: null, title: 'Unknown position' }],
+            urls: ['https://x.com/example/1', 'https://x.com/example/2'] }]);
+        expect(db.query.mock.calls.find(([sql]) => sql.includes('FROM raw_setlists'))[1]).toEqual([1740]);
     });
 
     it('returns 404 for a missing live', async () => {

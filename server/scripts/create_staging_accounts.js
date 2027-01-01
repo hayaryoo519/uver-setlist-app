@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { Pool } = require('pg');
+const { watchPool } = require('../utils/dbConnection');
 
 async function main() {
     const output = process.argv[2];
@@ -23,11 +24,11 @@ async function main() {
     if (directory.startsWith('/app/server/uploads') || directory.startsWith('/app/dist')) {
         throw new Error('Credential files must not be stored in public directories.');
     }
-    const pool = new Pool({
+    const pool = watchPool(new Pool({
         host: process.env.DB_HOST, port: process.env.DB_PORT, database: process.env.DB_NAME,
         user: process.env.DB_USER, password: process.env.DB_PASSWORD,
         connectionTimeoutMillis: 10000,
-    });
+    }));
     let client;
     let createdFile = false;
     let committed = false;

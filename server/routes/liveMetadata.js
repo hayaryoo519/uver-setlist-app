@@ -1,5 +1,6 @@
 const router = require('express').Router({ mergeParams: true });
 const db = require('../db');
+const { rollback } = require('../utils/dbConnection');
 const { authorize, adminCheck } = require('../middleware/authorization');
 const { validateCandidates, validateManual, mergeManual, mergeCandidateSources } = require('../utils/liveMetadata');
 const { effectiveLiveMetadata } = require('../services/liveMetadataProjection');
@@ -99,9 +100,7 @@ function update(operation) {
             await client.query('COMMIT');
             res.json(payload);
         } catch (err) {
-            if (client) {
-                try { await client.query('ROLLBACK'); } catch { /* 接続異常でも元のエラー応答とreleaseを維持する。 */ }
-            }
+            if (client) await rollback(client);
             res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'Metadata update failed' });
         } finally {
             if (client) client.release();

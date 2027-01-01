@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Check, AlertCircle, Upload, ArrowRight, Calendar, MapPin, List, Search, Plus, ListMusic } from 'lucide-react';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -6,14 +7,18 @@ import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSo
 import SetlistSortableItem from './SetlistSortableItem';
 import SongSelector from './SongSelector';
 
-
-const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText = '', initialLiveId = null }) => {
+/**
+ * appendTo（編集中の曲リスト）を渡すと、公演を固定し、そのリストへ追加する曲だけを返す。
+ * 省略時は選択した公演のセットリスト全体を確定する。
+ */
+const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText = '', initialLiveId = null, appendTo = null }) => {
     const [rawText, setRawText] = useState(initialText);
     const [parsedLines, setParsedLines] = useState([]);
     const [step, setStep] = useState(1); // 1: Text Edit, 2: Song Matching, 3: Confirm & Live Selection
     const [selectedLiveId, setSelectedLiveId] = useState(initialLiveId || '');
     const [activeLineId, setActiveLineId] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const nextAddedLineId = useRef(0);
 
     const sensors = useSensors(
         useSensor(PointerSensor),
@@ -77,17 +82,18 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
         const lines = rawText.split('\n').filter(l => l.trim());
         const parsed = lines.map((line, index) => {
             const originalText = line.trim();
+            const openingSe = index === 0 ? originalText.match(/^(?:[0０](?:[.．]\s*|\s+))?(SE(?:\s|[:：]|$).*)$/i)?.[1] : null;
             
             // 検索用にクリーンアップ（行頭の番号、M1、アンコール、SEなどを無視）
-            const cleanLine = originalText
-                .replace(/^([0-9０-９]+[\.\s]*|M[0-9]+[\.\s]*|アンコール[:：]*|Encore[:：]*|SE[:：]*|MC[:：]*)\s*/i, '')
+            const cleanLine = openingSe || originalText
+                .replace(/^((?:[0０][.．]\s*|[0-9０-９]*[1-9１-９][0-9０-９]*(?:[.．]\s*|\s+))|M[0-9]+[\.\s]*|アンコール[:：]*|Encore[:：]*|SE[:：]*|MC[:：]*)\s*/i, '')
                 .trim();
 
             // 楽曲リストの中からマッチするものを探す（完全一致 or クリーンアップ後の一致）
             const match = allSongs.find(s => {
-                const title = s.title.toLowerCase();
+                const title = s.title.normalize('NFKC').toLowerCase();
                 const ruby = s.ruby?.toLowerCase();
-                const searchStr = cleanLine.toLowerCase();
+                const searchStr = cleanLine.normalize('NFKC').toLowerCase();
                 
                 return title === searchStr || 
                        ruby === searchStr ||
@@ -97,6 +103,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
             return {
                 id: `line-${Date.now()}-${index}`,
                 original: originalText,
+                openingSe: Boolean(openingSe),
                 clean: cleanLine,
                 match: match ? { song: match } : null
             };
@@ -116,7 +123,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
 
     const handleDragEnd = (event) => {
         const { active, over } = event;
-        if (active.id !== over.id) {
+        if (over && active.id !== over.id) {
             setParsedLines((items) => {
                 const oldIndex = items.findIndex((item) => item.id === active.id);
                 const newIndex = items.findIndex((item) => item.id === over.id);
@@ -126,7 +133,16 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     };
 
     const handleMapSong = (song) => {
-        if (activeLineId === null) return;
+        if (activeLineId === null) {
+            const line = {
+                id: `added-${nextAddedLineId.current++}`,
+                original: song.title,
+                clean: song.title,
+                match: { song, confidence: 'manual' }
+            };
+            setParsedLines(prev => [...prev, line]);
+            return;
+        }
         setParsedLines(prev => prev.map(line => {
             if (line.id === activeLineId) {
                 return { ...line, match: { song, confidence: 'manual' } };
@@ -141,15 +157,30 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
         }
     };
 
+    const isAppend = appendTo !== null;
+    const isAppendToSongs = isAppend && appendTo.length > 0;
+    const firstPosition = !isAppendToSongs && parsedLines[0]?.openingSe ? 0 : 1;
+    // 取り込む最初の曲の曲順。曲があるリストへの追加では、その末尾に続ける。
+    const importPosition = isAppendToSongs ? appendTo.length + (appendTo[0].openingSe ? 0 : 1) : firstPosition;
+
+    // 追加モード: 編集画面の楽曲追加と同じく、既にリストにある曲は重ねて追加しない。
+    // 保存APIは楽曲IDだけを受け付けるため、未登録の曲が残る間は確定させない。
+    const existingSongIds = new Set((appendTo || []).map(s => s.id));
+    const isAlreadyAdded = (line) => existingSongIds.has(line.match?.song?.id);
+    const skippedLines = parsedLines.filter(isAlreadyAdded);
+    const linesToImport = parsedLines.filter(line => !isAlreadyAdded(line));
+    const unmatchedLines = isAppend ? parsedLines.filter(line => !line.match?.song) : [];
+    const canImport = Boolean(selectedLiveId) && (!isAppend || (linesToImport.length > 0 && unmatchedLines.length === 0));
+
     const handleConfirmSelection = () => {
         setStep(3);
     };
 
     const handleFinalImport = () => {
-        if (!selectedLiveId) return;
+        if (!canImport) return;
 
         // Commit API用のデータ形式に整形
-        const setlistData = parsedLines
+        const setlistData = linesToImport
             .filter(item => {
                 const song = item.match?.song;
                 return !!song || !!item.clean;
@@ -159,7 +190,8 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 return {
                     songId: song?.id || null,
                     title: song?.title || item.clean, // songIdがない場合はタイトルで新規登録
-                    position: index + 1
+                    position: index + importPosition,
+                    ...(isAppend && { openingSe: Boolean(item.openingSe) })
                 };
             });
 
@@ -170,7 +202,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
         const selectedSong = allSongs.find(s => s.id === parseInt(songId));
         setParsedLines(prev => prev.map(line => {
             if (line.id === lineId) {
-                return { ...line, match: { song: selectedSong, confidence: 'manual' } };
+                return { ...line, match: selectedSong ? { song: selectedSong, confidence: 'manual' } : null };
             }
             return line;
         }));
@@ -194,11 +226,12 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
     );
 
     // 重複チェック (既にセットリストがあるか)
-    const hasExistingSetlist = (selectedLive?.setlist?.length || 0) > 0;
+    const currentSongCount = isAppend ? appendTo.length : (selectedLive?.setlist?.length || 0);
+    const hasExistingSetlist = !isAppend && currentSongCount > 0;
 
-    return (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
-            <div className="bg-[#1e293b] rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col border border-white/10 shadow-2xl overflow-hidden">
+    return createPortal(
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[1001]">
+            <div className="bg-[#1e293b] rounded-xl max-w-3xl w-full max-h-[calc(100dvh-7rem)] md:max-h-[90vh] flex flex-col border border-white/10 shadow-2xl overflow-hidden">
                 {/* Header */}
                 <div className="p-6 border-b border-white/10 flex justify-between items-center bg-black/20">
                     <div>
@@ -223,7 +256,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 </div>
 
                 {/* Body */}
-                <div className="flex-1 overflow-y-auto p-6 bg-black/5">
+                <div className="flex-1 min-h-0 overflow-y-auto p-4 md:p-6 bg-black/5">
                     {step === 1 && (
                         <div className="space-y-4">
                             <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-lg flex gap-3 text-sm text-blue-200">
@@ -240,14 +273,19 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                     )}
 
                     {step === 2 && (
-                        <div className="flex flex-col md:flex-row gap-4 h-[65vh]">
+                        <div className="flex flex-col md:flex-row gap-4 md:h-[65vh]">
                             {/* LEFT: Mapping List */}
-                            <div className="flex-1 overflow-y-auto pr-2">
+                            <div className="flex-1 max-h-[30vh] md:max-h-none overflow-y-auto pr-2">
                                 <div className="flex justify-between items-center mb-3">
                                     <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">楽曲紐付けリスト</h3>
-                                    <span className="text-[10px] text-gray-500 bg-white/5 px-2 py-1 rounded">
-                                        {parsedLines.length} 行
-                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setActiveLineId(null)}
+                                        aria-pressed={activeLineId === null}
+                                        className="flex items-center gap-1 rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                                    >
+                                        <Plus size={14} /> 曲を追加
+                                    </button>
                                 </div>
                                 
                                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
@@ -258,7 +296,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                                     key={line.id}
                                                     id={line.id}
                                                     song={line.match?.song}
-                                                    index={index}
+                                                    index={index + firstPosition - 1}
                                                     isActive={activeLineId === line.id}
                                                     onEditStart={() => setActiveLineId(line.id)}
                                                     onRemove={() => handleRemoveLine(line.id)}
@@ -277,9 +315,9 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                 searchTerm={searchTerm}
                                 onSearchChange={setSearchTerm}
                                 onSelect={handleMapSong}
-                                isEditing={true}
-                                editingIndex={parsedLines.findIndex(l => l.id === activeLineId)}
-                                placeholder="紐付ける曲を検索..."
+                                isEditing={activeLineId !== null}
+                                editingIndex={parsedLines.findIndex(l => l.id === activeLineId) + firstPosition - 1}
+                                placeholder={activeLineId === null ? "追加する曲を検索..." : "紐付ける曲を検索..."}
                             />
                         </div>
                     )}
@@ -289,11 +327,12 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                             {/* Live Selection */}
                             <div className="space-y-3">
                                 <label className="text-sm font-bold text-gray-400 flex items-center gap-2">
-                                    <Calendar size={16} /> 登録先のライブを選択
+                                    <Calendar size={16} /> {isAppend ? '編集中のライブ' : '登録先のライブを選択'}
                                 </label>
                                 <select
                                     value={selectedLiveId}
                                     onChange={(e) => setSelectedLiveId(e.target.value)}
+                                    disabled={isAppend}
                                     className={`w-full bg-black/40 border ${selectedLiveId ? 'border-blue-500/50' : 'border-red-500/50'} rounded-lg p-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20`}
                                 >
                                     <option value="">ライブを選択してください...</option>
@@ -315,7 +354,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                         </div>
                                             <div className="flex items-center gap-2 text-sm text-white font-mono">
                                                 <List size={14} className="text-gray-400" />
-                                                {selectedLive.setlist?.length || 0} 曲
+                                                {currentSongCount} 曲
                                             </div>
                                     </div>
                                 )}
@@ -326,22 +365,35 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                                         <p>Warning: このライブには既にセットリストが登録されています。確定すると現在のデータは上書きされます。</p>
                                     </div>
                                 )}
+
+                                {isAppend && (
+                                    <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-lg text-sm text-blue-200">
+                                        <p>編集中のリスト（{currentSongCount}曲）の末尾に{linesToImport.length}曲を追加します。編集画面で「Save Setlist」を押すまで保存されません。</p>
+                                    </div>
+                                )}
+
+                                {unmatchedLines.length > 0 && (
+                                    <div role="alert" className="bg-red-500/10 border border-red-500/20 p-4 rounded-lg flex gap-3 text-sm text-red-300">
+                                        <AlertCircle size={18} className="shrink-0" />
+                                        <p>未登録の曲があるため追加できません: {unmatchedLines.map(l => l.clean || l.original).join('、')}。「戻る」から曲を紐付けるか、行を削除してください。新しい曲は先に「Songs」タブで登録してください。</p>
+                                    </div>
+                                )}
                             </div>
 
                             {/* Summary Preview */}
                             <div className="space-y-3">
                                 <label className="text-sm font-bold text-gray-400 flex items-center gap-2">
-                                    <Check size={16} /> 登録内容プレビュー ({parsedLines.length}曲)
+                                    <Check size={16} /> {isAppend ? '追加内容プレビュー' : '登録内容プレビュー'} ({linesToImport.length}曲)
                                 </label>
                                 <div className="bg-black/30 rounded-lg p-4 border border-white/5 max-h-60 overflow-y-auto">
                                     <div className="space-y-1.5">
-                                        {parsedLines.map((item, idx) => (
+                                        {linesToImport.map((item, idx) => (
                                             <div key={idx} className="flex items-center gap-3 text-sm">
-                                                <span className="text-gray-600 font-mono w-4">{idx + 1}.</span>
+                                                <span className="text-gray-600 font-mono w-4">{idx + importPosition}.</span>
                                                 <span className={item.match ? 'text-gray-300' : 'text-blue-400 font-medium'}>
                                                     {item.match?.song.title || item.clean}
                                                 </span>
-                                                {!item.match && <span className="text-[10px] bg-blue-500/20 px-1.5 py-0.5 rounded text-blue-400 leading-none">NEW</span>}
+                                                {!item.match && !isAppend && <span className="text-[10px] bg-blue-500/20 px-1.5 py-0.5 rounded text-blue-400 leading-none">NEW</span>}
                                             </div>
                                         ))}
                                     </div>
@@ -352,22 +404,28 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                 </div>
 
                 {/* Footer */}
-                <div className="p-6 border-t border-white/10 bg-black/20 flex justify-between items-center">
-                    <div className="text-xs text-gray-500">
+                <div className="p-4 md:p-6 border-t border-white/10 bg-black/20 flex flex-wrap gap-2 justify-between items-center">
+                    <div className="text-xs text-gray-500 w-full md:w-auto md:flex-1 md:min-w-0">
                         {step === 2 && `${parsedLines.filter(l => l.match).length}/${parsedLines.length} 曲マッチ済み`}
+                        {/* 狭い画面でもスクロールせずに読めるよう、確定ボタンと同じ固定領域に置く */}
+                        {step === 3 && skippedLines.length > 0 && (
+                            <p role="status" className="max-h-16 overflow-y-auto text-yellow-300">
+                                既にリストにある{skippedLines.length}曲は追加しません: {skippedLines.map(l => l.match.song.title).join('、')}
+                            </p>
+                        )}
                     </div>
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap gap-2 justify-end w-full md:w-auto">
                         {step > 1 && (
                             <button 
                                 onClick={() => setStep(step - 1)} 
-                                className="px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium"
+                                className="px-3 md:px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium whitespace-nowrap"
                             >
                                 戻る
                             </button>
                         )}
                         <button 
                             onClick={onClose} 
-                            className="px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium"
+                            className="px-3 md:px-4 py-2 rounded-lg text-gray-400 hover:bg-white/10 transition-colors text-sm font-medium whitespace-nowrap"
                         >
                             キャンセル
                         </button>
@@ -376,7 +434,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                             <button
                                 onClick={handleParseText}
                                 disabled={!rawText.trim()}
-                                className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-blue-900/20 font-bold"
+                                className="px-3 md:px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-blue-900/20 font-bold whitespace-nowrap"
                             >
                                 解析して次へ <ArrowRight size={18} />
                             </button>
@@ -385,7 +443,7 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                         {step === 2 && (
                             <button
                                 onClick={handleConfirmSelection}
-                                className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 transition-all shadow-lg shadow-blue-900/20 font-bold"
+                                className="px-3 md:px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg flex items-center gap-2 transition-all shadow-lg shadow-blue-900/20 font-bold whitespace-nowrap"
                             >
                                 最終確認へ <ArrowRight size={18} />
                             </button>
@@ -394,16 +452,17 @@ const BulkImportModal = ({ onClose, onImport, allSongs, lives = [], initialText 
                         {step === 3 && (
                             <button
                                 onClick={handleFinalImport}
-                                disabled={!selectedLiveId}
-                                className={`px-6 py-2 ${hasExistingSetlist ? 'bg-red-600 hover:bg-red-500' : 'bg-green-600 hover:bg-green-500'} text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg font-bold`}
+                                disabled={!canImport}
+                                className={`px-3 md:px-6 py-2 ${hasExistingSetlist ? 'bg-red-600 hover:bg-red-500' : 'bg-green-600 hover:bg-green-500'} text-white rounded-lg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg font-bold whitespace-nowrap`}
                             >
-                                <Check size={18} /> {hasExistingSetlist ? '上書きして確定' : 'セットリストを確定'}
+                                <Check size={18} /> {isAppend ? '編集中のリストに追加' : hasExistingSetlist ? '上書きして確定' : 'セットリストを確定'}
                             </button>
                         )}
                     </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };
 
